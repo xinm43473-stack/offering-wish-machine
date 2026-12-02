@@ -21,7 +21,10 @@ sign/pfx.password.txt
 # 三台贡品槽位的记忆文件：属于单台机器的运行期状态
 *.offerings
 
-# 本地辅助目录：AI 生成素材、临时图片工具、本地记忆，不入库
+# 本地辅助目录：临时素材整理、临时工具与本地笔记，不入库
 .workbuddy/
 dsh-image-gen/
 tools_tmp/
+
+# 内部开发计划与设计笔记：只保留在本机，不进入公开仓库
+docs/superpowers/

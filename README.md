@@ -1,210 +1,210 @@
-# 🛐 Offering Wish Machine
+# 🛐 上贡许愿机 · Offering Wish Machine
 
-> A tiny Windows desktop widget: pick a deity, lay out the offerings, hit "Offer".
->
-> Some features always break, and gacha rates always feel rigged — so bow first.
-
-<p align="center">
-  <img src="./images/ico.png" alt="Offering Wish Machine icon" width="160">
-</p>
-
-**English** | [简体中文](./README.zh-CN.md)
-
-## ✨ Features
-
-- **Deities**: each one owns a folder with its image, a title, a wish, the layout of its three offering slots and several texts popped at random when offering
-- **Offerings**: images are the assets, right-click to rename; drop a file, folder, program or shortcut on a slot to create an offering right there
-- **Offering / Auto offering**: click manually, or turn on "Auto offering" to loop at the current speed; 1–50×
-- **Popping texts**: auto offering above 5× may pop several texts per offering (manual offerings always pop one, at most 8), composited into a single layered window
-- **Title & wish**: loaded per deity and written back to that deity's folder as you type
-- **Editing popping texts**: right-click the avatar for a built-in editor, no need to dig through folders
-- **Bilingual UI**: follows the system language (English for English systems, Chinese otherwise), switchable from the gear menu
-- **New / delete / rename**: deities and offerings can be added, removed and renamed from the side panel, with a confirmation before deleting
-- **Background**: right-click the background around the deity to pick a file in `Assets/background`, or add another one
-- **UI settings**: the gear menu collapses either panel, makes list backgrounds transparent, changes the hotkey and jumps to the speed slider
-- **Starter assets**: the current assets are embedded in the exe and laid out into `Assets/` on first run; deleted assets do not come back by themselves
-- **Log**: `Assets/logs/incense.log` records every offering plus session start/end, rotated to `incense.1.log` past 512 KB
-- **Drag & drop**: drop a file, folder, program or shortcut to create a deity, see below
+> 一个 Windows 桌面小工具：选一个受供者，摆好贡品，点一下「上贡」。
+> 
+> 有些功能总是出 Bug，抽卡概率又总让人怀疑人生 —— 那就先拜一拜。
 
 <p align="center">
-  <img src="./images/2d8ccdfcf908ea3186b1ca28c0f024ad.png" alt="Main window" width="70%">
-</p>
-<p align="center">
-  <img src="./images/bf61e7b6-3dca-4baa-ae22-c1c39a620a15.png" alt="Offering view" width="70%">
+  <img src="./images/ico.png" alt="上贡许愿机图标" width="160">
 </p>
 
-## 🖱️ Drag to create a deity
+[English](./README.en.md) | **简体中文**
 
-Drop a file, a folder or a shortcut onto the avatar in the middle and it becomes a deity that looks exactly like it does in Explorer; the name defaults to the file name:
+## ✨ 功能
 
-- **Image files**: copied as-is, no preset icon
-- **Programs / shortcuts**: use the icon Explorer shows; a shortcut uses its own icon first (an Edge web-app shortcut shows the site icon instead of the Edge icon)
-- **Folders**: use Explorer's thumbnail; when the system has not cached one yet, the first 4 images inside are tiled into one (1 fills / 2 side by side / 3 left big + two right / 4 in a 2×2 grid)
-- **Default popping text**: always "This time for sure" (only for drag & drop; the "New deity" button keeps the regular defaults)
-- **Right-click the avatar**: "Edit popping texts…" opens a built-in editor, or "Open deity folder" hands it to Explorer
-- **No duplicates**: an existing deity with the same name is only selected, never overwritten and never renamed to "name (2)"
-
-Dropping onto an offering slot or the offering list creates an offering instead, see the next section.
-
-<p align="center">
-  <img src="./images/drag-drop-folder.png" alt="Dropping the deepsleep folder onto the avatar to create a deity" width="49%">
-  <img src="./images/drag-drop-shortcut.png" alt="Dropping a Visual Studio Code shortcut onto the avatar to create a deity" width="49%">
-</p>
-<p align="center">
-  <img src="./images/drag-drop-popping-text.png" alt="The default popping text showing after an offering" width="70%">
-</p>
-
-## 🧺 Drag to create an offering
-
-Drop a file, folder, program or shortcut onto:
-
-- **one of the three offering slots**: an offering is created and placed on that slot right away
-- **the offering list**: an offering is created and selected, without taking a slot
-
-The rules match dragging a deity: images are copied as-is, everything else takes the real Explorer icon; an offering with the same name is only selected, never overwritten or renamed to "(2)".
-
-Each deity remembers what sits on each of its three slots (kept in its own `<name>.offerings`), restored when you switch back.
-
-## 🙏 Offering and auto offering
-
-Once a deity and its offerings are picked:
-
-- Click **"Offer"** for a single offering
-- Turn on **"Auto offering"** to loop at the current speed
-- Drag the speed slider anywhere between **1× and 50×**; the current speed is shown right next to it
-- `F10` toggles auto offering by default and can be changed in the gear menu
-
-Not every offering pops just one text:
-
-- a manual offering always pops exactly one
-- auto offering only pops several above 5×, more likely the faster it runs, up to 8 at a time
-- both the on-screen text count and the catch-up work after a stall are capped, so a hitch never snowballs
-
-The default popping text is:
-
-> **This time for sure**
-
-Right-click the avatar and pick "Edit popping texts…" to change it, see the next section.
+- **受供者**：每人一个专属文件夹，内含形象图、头衔、心愿、三台贡品位的摆法，以及上贡时随机弹出的若干条文字
+- **贡品库**：图片即素材，右键可重命名；把文件、文件夹、程序或快捷方式拖到贡品位，会直接生成贡品并摆上
+- **上贡 / 自动上贡**：手动点击上贡，或开启「自动上贡」按当前倍速循环，支持 1–50 倍速
+- **飘字**：自动上贡在 5 倍速以上可能一次飘出多段文字（手动上贡始终一段，最多 8 段），合成为单个分层窗口渲染
+- **头衔与心愿**：切换受供者时各自加载，输入即写回该受供者的文件夹
+- **编辑飘字**：右键头像打开内置编辑器，直接增删改该受供者的飘字文件，不用去翻文件夹
+- **中英双语界面**：跟随系统语言（英文系统用英文，其余一律中文），也可在齿轮菜单里手动切换
+- **新建 / 删除 / 重命名**：受供者与贡品都能在侧栏直接添加、删除、重命名，删除前会先确认
+- **界面设置**：齿轮菜单可收起左/右侧栏、把列表背景设为透明、改上贡快捷键、调倍速
+- **初始素材**：当前素材已内嵌进 exe，首次运行自动铺到 `Assets/`；同一版本内删掉的素材不会自己长回来，换新版本时只补齐缺失的初始素材，不覆盖你改过的文件
+- **日志**：`Assets/logs/incense.log` 记录每次上贡与会话起止，超过 512KB 自动切分为 `incense.1.log`
 
 <p align="center">
-  <img src="./images/preview-offering.jpg" alt="Three offering slots, the offering speed slider, and the Auto offering and Offer buttons" width="90%">
+  <img src="./images/2d8ccdfcf908ea3186b1ca28c0f024ad.png" alt="主界面" width="70%">
+
+- **更换背景**：右键受供者周围的背景，从 `Assets/background/` 图库里挑一张，或直接把新图片添加进去
+
+</p>
+<p align="center">
+  <img src="./images/bf61e7b6-3dca-4baa-ae22-c1c39a620a15.png" alt="功能界面" width="70%">
 </p>
 
-## ✍️ Editing popping texts
+## 🖱️ 拖入生成受供者
 
-The text that pops out when you offer is stored per deity: each `*.txt` under `Assets/Deities/<name>/` is one candidate, and one is picked at random per offering.
+把文件、文件夹或快捷方式直接拖到中间的受供者头像上，就会按照它在资源管理器里的真实样子生成一个受供者，名字默认取文件名：
 
-Right-clicking the deity avatar gives you two entries:
+- **图片文件**：直接复制原图，不套预设图标
+- **程序 / 快捷方式**：取资源管理器里显示的真实图标；快捷方式优先用它自己的图标（Edge 的网页应用快捷方式显示站点图标，而不是 Edge 的图标）
+- **文件夹**：取资源管理器里的缩略图；系统还没生成缩略图时，用文件夹里前 4 张图片自己拼一张（1 张铺满 / 2 张左右 / 3 张左大右二 / 4 张 2×2）
+- **默认飘字**：固定为「这次一定过」，只影响拖入生成，不影响「新建受供者」
+- **右键头像**：可直接「编辑飘字…」，或「打开受供者文件夹」自己改
+- **同名不重复**：已存在同名受供者时只选中它，不覆盖、也不会生成「名字 (2)」
 
-- **Edit popping texts…**: opens the built-in editor. The left side lists every `.txt` of this deity, the right side edits the selected file; you can create, delete and save, and closing the window still writes unsaved edits back.
-- **Open deity folder**: hands the folder to Explorer if you would rather use Notepad.
+拖到贡品位或贡品列表则是生成贡品，见下一节。
 
-A few rules:
+<p align="center">
+  <img src="./images/drag-drop-folder.png" alt="把文件夹 deepsleep 拖到头像区，生成同名受供者" width="49%">
+  <img src="./images/drag-drop-shortcut.png" alt="把 Visual Studio Code 快捷方式拖到头像区，生成同名受供者" width="49%">
+</p>
+<p align="center">
+  <img src="./images/drag-drop-popping-text.png" alt="上贡时飘出默认文字「这次一定过」" width="70%">
+</p>
 
-- **Empty file**: that candidate pops nothing
-- **No txt at all**: falls back to the default text "Merit +1"
-- **Takes effect within 300 ms**: text contents are cached for 300 ms, so every offering does not hit the disk
-- **Deities created by drag & drop**: come with one candidate, "This time for sure"
+## 🧺 拖入生成贡品
 
-## ⚙️ Settings and UI
+把一个文件、文件夹、程序或快捷方式拖到：
 
-The gear button opens:
+- **某一台贡品位**：生成贡品，并立刻摆上
+- **贡品库列表**：只生成并选中，不占贡品位
 
-| Menu entry | What it does |
+规则与拖入受供者一致：图片复制原图，其它取资源管理器里的真实图标；同名贡品已存在时只选中它，不覆盖、不生成「(2)」。
+
+每个受供者会记住三台贡品位分别摆了什么（存在它自己的 `<名字>.offerings` 里），切换受供者时原样恢复。
+
+## 🙏 上贡与自动上贡
+
+选好受供者与贡品之后：
+
+- 点 **「上贡」** 手动上贡一次
+- 开启 **「自动上贡」** 按当前倍速循环上贡
+- 拖动速度滑块，在 **1–50 倍速** 之间调整，滑块旁实时显示当前倍速
+- 默认按 `F10` 切换自动上贡，可在齿轮菜单里改成别的键
+
+飘字不是每次只出一条：
+
+- 手动上贡永远只飘一段
+- 自动上贡在 5 倍速以上才可能一次飘出多段，倍速越高概率越大，一次最多 8 段
+
+
+<p align="center">
+  <img src="./images/preview-offering.jpg" alt="三台贡品位、上贡倍速滑块，以及「自动上贡」和「上贡」两个按钮" width="90%">
+</p>
+
+## ✍️ 编辑飘字
+
+飘出的文字按受供者分开存放：`Assets/Deities/<名字>/` 下每个 `*.txt` 是一条候选，上贡时随机挑一条。
+
+右键点击受供者头像，菜单有两项：
+
+- **编辑飘字…**：打开内置编辑器。左侧列出该受供者的所有 `.txt`，右侧改选中文件的内容；可以新建、删除、保存，直接关窗口也会把未保存的改动写回。
+- **打开受供者文件夹**：交给资源管理器，想用记事本改也行。
+
+几条规则：
+
+- **文件内容为空**：这一条不飘字
+- **文件夹里一个 txt 都没有**：用默认文字「功德 +1」
+- **改完 300ms 内生效**：飘字内容有 300ms 的读盘缓存，不会每次上贡都去读盘
+- **拖入生成的受供者**：自动带一条「这次一定过」
+
+<p align="center">
+  <img src="./images/screenshots/deity-menu.png" alt="右键头像：编辑飘字… / 打开受供者文件夹" width="49%">
+  <img src="./images/screenshots/popping-text-editor.png" alt="内置飘字编辑器" width="49%">
+</p>
+<p align="center">
+  <img src="./images/screenshots/offering-text.png" alt="改完之后上贡时飘出的自定义文字" width="70%">
+</p>
+
+## ⚙️ 设置与界面
+
+齿轮按钮里的菜单：
+
+| 菜单项 | 作用 |
 | --- | --- |
-| Collapse left panel | hides the deity list; below 560 px wide both panels hide on their own anyway |
-| Collapse right panel | hides the offering list |
-| Transparent list background | lists stop painting a solid color and show the background image through |
-| Speed xN | shows the current speed; clicking it jumps to the speed slider |
-| Offering hotkey: F10 | press a new key in the dialog to change it; `F10` by default |
-| Language | Follow system / 中文 / English |
+| 收起左侧栏 | 收起受供者列表；窗口宽度不足 560px 时两侧本来就会自动隐藏 |
+| 收起右侧栏 | 收起贡品库 |
+| 列表背景透明 | 列表不再垫纯色底，直接露出背景图 |
+| 上贡倍速 | 显示当前倍速（示例为 1）|
+| 上贡快捷键：F10 | 弹窗里按一个新键即改；默认 `F10` |
+| 语言 | 跟随系统 / 中文 / English |
 
-Outside the gear menu:
+<p align="center">
+  <img src="./images/screenshots/settings-menu.png" alt="齿轮菜单：收起左/右侧栏、列表背景透明、上贡倍速、快捷键、语言" width="70%">
+</p>
 
-- **Right-click the background**: add a background image (copied into the gallery and applied at once), or pick one from the gallery. The gallery only grows, duplicates get a `(2)` suffix, nothing is ever overwritten
-- **Right-click the deity list**: rename, which renames the folder along with its image, title, wish, slots and texts
-- **Right-click the offering list**: rename the offering image
+齿轮菜单之外：
 
-Settings live in `Assets/ui.ini` as `speed` / `hotkey` / `language` / `background`; collapsing panels and transparent lists are not persisted and reset on restart.
+- **右键背景**：添加背景图片（复制进图库并立即生效），或从图库列表里选一张。图库只增不减，重名加 `(2)`，不覆盖已有图片
+- **右键受供者列表**：重命名，文件夹连同形象、头衔、心愿、贡品位、飘字一起改名
+- **右键贡品库**：重命名贡品图片
 
-## 🧩 Asset layout
+<p align="center">
+  <img src="./images/screenshots/background-menu.png" alt="右键背景：添加背景图片…，或从图库中选择" width="70%">
+</p>
+
+设置写在 `Assets/ui.ini` 的 `speed` / `hotkey` / `language` / `background` 四个键里；侧栏收起和列表透明不落盘，重开恢复默认。
+
+## 🧩 素材结构
 
 ```
 Assets/
-  Deities/<name>/          # deity: <name>.png, <name>.meta (title), <name>.wish, <name>.offerings (slot layout), 1.txt/2.txt… (popping texts)
-  Offerings/               # offering images, file name = offering name
-  background/              # background gallery, switchable by right-clicking the background
-  logs/incense.log         # offering log
-  ui.ini                   # UI settings (speed / hotkey / language / background)
+  Deities/<名字>/          # 受供者：<名字>.png、<名字>.meta（头衔）、<名字>.wish（心愿）、<名字>.offerings（三台摆法）、1.txt/2.txt…（飘字）
+  Offerings/               # 贡品图片，文件名即贡品名
+  background/              # 背景图库，右键背景可切换
+  logs/incense.log         # 上贡日志
+  ui.ini                   # 界面设置（speed / hotkey / language / background）
 ```
 
-- `Deities/<name>/`: the deity itself — image, title, wish, slot layout and popping texts all live here
-- `Offerings/`: offering images; the file name is the displayed name
-- `background/`: the background gallery, which only grows — the program never deletes an image from it
-- `1.txt`, `2.txt`…: this deity's popping-text candidates, one is picked at random per offering
-- `ui.ini`: four settings — speed, hotkey, language and current background
+- `Deities/<名字>/`：受供者本体，形象、头衔、心愿、三台贡品位摆法、飘字全都放在这个文件夹里
+- `Offerings/`：贡品图片，文件名即显示名
+- `background/`：背景图库，只增不减，程序不会删除其中的图片
+- `1.txt`、`2.txt`…：该受供者的飘字候选，上贡时随机取一段
+- `ui.ini`：倍速、快捷键、语言、当前背景四个设置
 
-With no txt at all in `Deities/<name>/` the default "Merit +1" is used; an empty txt only silences the offering that happens to pick it.
+`Deities/<名字>/` 里没有 txt 时用默认文字「功德 +1」；某条 txt 内容为空，抽中它那一次就不飘字。
 
-## 🚀 Run
+## 🚀 运行
 
-Double-click `上贡许愿机.exe`. On first launch it creates `Assets/` next to the exe and lays out the starter assets.
+双击 `上贡许愿机.exe`。首次启动会在 exe 同级目录创建 `Assets/` 并铺出初始素材。
 
-The gear button lets you set:
+齿轮按钮里可以设置：
 
-- Collapse the left / right panel
-- Transparent list background
-- Offering speed (jumps to the speed slider)
-- Offering hotkey (`F10` by default)
-- UI language (follow system / 中文 / English)
+- 收起左 / 右侧栏
+- 列表背景透明
+- 上贡倍速（跳到速度滑块）
+- 上贡快捷键（默认 `F10`）
+- 界面语言（跟随系统 / 中文 / English）
 
-See "Settings and UI" above for the full menu.
+完整菜单见上文「⚙️ 设置与界面」。
 
-## 🛠️ Build
-
-Requires .NET Framework 4.x (included with Windows).
-
-```powershell
-.\build.ps1                 # builds 上贡许愿机.exe with the starter assets embedded
-.\build.ps1 -NoAssets       # no embedded assets (debug)
-.\build.ps1 -NoSign         # build without code signing
-.\build.ps1 -Output _test.exe
 ```
-
-The build then signs the exe with Authenticode through `sign.ps1`. A self-signed certificate is generated on first run; the certificate and its password file stay in `sign/` (keep them private). To make another machine recognize the publisher, send it just the `.cer` from `sign/` to import. Such a signature only removes the "Unknown publisher" warning on machines that trust the certificate — clearing SmartScreen entirely takes a commercial OV/EV certificate, plugged in via `-Pfx` / `-PfxPassword`.
-
-## 🧪 Verify
+## 🧪 验证
 
 ```powershell
 .\verify.ps1
 ```
 
-Runs in turn:
+依次执行：
 
-- the UI regression
-- the feature regression: speed, popping texts, hotkeys, settings persistence, switching deities, background gallery, layout, drag & drop
-- the language regression: bilingual UI, system language detection, language persistence
+- 界面回归测试
+- 功能回归测试：倍速、飘字、快捷键、设置持久化、受供者切换、背景图库、布局、拖放
+- 语言回归测试：中英双语、系统语言检测、语言设置持久化
 
-Every stage prints `RESULT_OK` on success.
+全部输出 `RESULT_OK` 即通过。
 
-## 🔧 Tech
+## 🔧 技术
 
-C# / .NET Framework 4.x / WinForms, compiled directly with `csc`; the whole UI lives in a single `Form1.cs`.
+C# / .NET Framework 4.x / WinForms，用 `csc` 直接编译，界面代码集中在单个 `Form1.cs`。
 
-## 📌 What this is
+## 📌 项目定位
 
-A personal, entertainment-only project.
+这是一个个人做的娱乐向小工具。
 
-It will not fix a single bug, and it will not change any game's odds.
+它不会修复任何 Bug，也不会改变任何游戏的概率。
 
-It is just what you do when a feature starts misbehaving again, or the rates look a little too suspicious:
+只是当某个功能又开始出问题，或者概率看起来有点离谱的时候：
 
-**Bow first.**
+**先拜一下。**
 
-> **This time for sure.**
+> **这次一定过。**
 
-## ⚠️ Disclaimer
+## ⚠️ 免责声明
 
-- Images, texts and other assets in this project come from the internet or the author's own use, and are provided for personal learning and exchange only. All rights belong to their original owners.
-- If any material infringes your rights, please reach me via [GitHub Issues](https://github.com/xinm43473-stack/offering-wish-machine/issues). It will be removed promptly after verification.
-- This project is provided "as is", without warranty of any kind, and the user bears any consequences of using this software.
+- 本项目中的图片、文字等素材来自网络或作者自用，仅供个人学习与交流，版权归原作者所有。
+- 若相关素材侵犯了您的权益，请通过 [GitHub Issues](https://github.com/xinm43473-stack/offering-wish-machine/issues) 联系我，核实后会立即删除。
+- 本项目按「现状」提供，不附带任何担保，使用本软件产生的后果由使用者自行承担。
+
