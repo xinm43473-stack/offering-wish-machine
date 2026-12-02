@@ -12,3 +12,16 @@ Assets/Deities/**/*.wish
 
 # 打包好的发行压缩包
 *.zip
+
+# 代码签名私钥：只留本机，绝不入库（公钥 .cer 可以入库分发）
+sign/*.pfx
+sign/*.p12
+sign/pfx.password.txt
+
+# 三台贡品槽位的记忆文件：属于单台机器的运行期状态
+*.offerings
+
+# 本地辅助目录：AI 生成素材、临时图片工具、本地记忆，不入库
+.workbuddy/
+dsh-image-gen/
+tools_tmp/

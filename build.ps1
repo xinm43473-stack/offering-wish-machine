@@ -1,4 +1,4 @@
-<#
+﻿<#
   构建脚本：用 .NET Framework 的 csc 编译 上贡许愿机.exe
 
   用法：
@@ -8,6 +8,7 @@
     .\build.ps1 -Icon other.ico       # 换一个图标（默认 icon.ico）
     .\build.ps1 -NoIcon               # 不带图标（调试用）
     .\build.ps1 -NoAssets             # 不内嵌初始素材（仅调试用）
+    .\build.ps1 -NoSign               # 编译完不签名（调试用）
 
   说明：把原来手工敲的 csc 命令固化下来，保证每次编译参数一致。
 
@@ -26,7 +27,8 @@ param(
     [string]$Manifest = '',
     [string]$Icon = 'icon.ico',
     [switch]$NoIcon,
-    [switch]$NoAssets
+    [switch]$NoAssets,
+    [switch]$NoSign
 )
 
 $ErrorActionPreference = 'Stop'
@@ -110,3 +112,16 @@ if ($LASTEXITCODE -ne 0) { throw "编译失败（exit $LASTEXITCODE）" }
 
 $info = Get-Item $outPath
 Write-Host ("编译成功: {0}  ({1:N0} 字节)" -f $info.Name, $info.Length)
+
+# ---- 代码签名：默认给产物签上 Authenticode 签名 ----
+# 证书由 sign.ps1 管理（首次运行自动生成自签名证书），不想签名加 -NoSign
+if (-not $NoSign) {
+    $signScript = Join-Path $root 'sign.ps1'
+    if (Test-Path $signScript) {
+        Write-Host ''
+        & $signScript -Exe $outPath
+    }
+    else {
+        Write-Warning "找不到 sign.ps1，跳过代码签名：$signScript"
+    }
+}

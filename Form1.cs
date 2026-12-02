@@ -56,7 +56,7 @@ namespace CyberWishMachine
         private readonly string _logFolder;
         private string _logFile;
         private int _incenseCount;
-        private bool _logFailed;
+        private int _logFailures;   // 连续写失败次数，达到上限后才放弃（磁盘恢复时还能继续写）
 
         private string _currentDeityFile;
 
@@ -303,6 +303,7 @@ namespace CyberWishMachine
                 Size = new Size(leftW, 250),
             };
             _lstDeities.SelectedIndexChanged += LstDeities_SelectedIndexChanged;
+            BuildDeityListMenu();   // 右键菜单：重命名受供者
 
             _btnDeityNew = new Button { Location = new Point(leftX, 284), Size = new Size(72, 28) };
             _btnDeityNew.Click += BtnDeityNew_Click;
@@ -390,6 +391,15 @@ namespace CyberWishMachine
                 };
                 int idx = i;
                 _cmbOfferingSlots[i].SelectedIndexChanged += (s, e) => OfferingCombo_SelectedIndexChanged(idx);
+
+                // 拖文件/文件夹/快捷方式/图片到贡品位：生成贡品并放进这一台
+                int slot = i;
+                _pbOfferingSlots[i].AllowDrop = true;
+                _pbOfferingSlots[i].DragEnter += OfferingArea_DragEnter;
+                _pbOfferingSlots[i].DragDrop += (s, e) => PbOfferingSlot_DragDrop(slot, e);
+                _cmbOfferingSlots[i].AllowDrop = true;
+                _cmbOfferingSlots[i].DragEnter += OfferingArea_DragEnter;
+                _cmbOfferingSlots[i].DragDrop += (s, e) => PbOfferingSlot_DragDrop(slot, e);
             }
 
             // ============ Right panel: Offerings ============
@@ -408,6 +418,10 @@ namespace CyberWishMachine
                 Size = new Size(rightW, 250),
             };
             _lstOfferings.SelectedIndexChanged += LstOfferings_SelectedIndexChanged;
+            // 拖到贡品列表：生成贡品并选中，不占用贡品位
+            _lstOfferings.AllowDrop = true;
+            _lstOfferings.DragEnter += OfferingArea_DragEnter;
+            _lstOfferings.DragDrop += LstOfferings_DragDrop;
             BuildOfferingMenu();   // 右键菜单：重命名贡品
 
             _btnOfferingNew = new Button { Location = new Point(rightX, 284), Size = new Size(72, 28) };
@@ -504,6 +518,9 @@ namespace CyberWishMachine
             _txtDeityTitle.InputTextChanged += TxtDeityTitle_InputTextChanged;
             _txtWish.InputTextChanged += TxtWish_InputTextChanged;
 
+            // 名字：回车或离开输入框时才整体改名（要挪文件夹，不能边打边改）
+            _txtDeityName.InputCommitted += TxtDeityName_InputCommitted;
+
             // 统一铺界面文字
             ApplyTexts();
         }
@@ -546,6 +563,7 @@ namespace CyberWishMachine
 
             _lblSpeed.Text = SpeedLabelText();
 
+            BuildDeityListMenu();  // 右键菜单文字也跟着语言走
             BuildOfferingMenu();   // 右键菜单文字也跟着语言走
 
             // 文案变化后重排一次
@@ -755,8 +773,9 @@ namespace CyberWishMachine
                             string tmp = dest + ".tmp";
                             using (var dst = new FileStream(tmp, FileMode.Create, FileAccess.Write))
                                 src.CopyTo(dst);
-                            if (File.Exists(dest)) File.Delete(dest);
-                            File.Move(tmp, dest);
+                            // 用户可能已经改过/替换过这些素材：只在缺失时补，绝不覆盖
+                            if (File.Exists(dest)) { try { File.Delete(tmp); } catch { } }
+                            else File.Move(tmp, dest);
                         }
                     }
                     catch { }   // 单个素材写失败不影响启动
@@ -901,18 +920,40 @@ namespace CyberWishMachine
         // 从图库里挑一张当背景（只记选择，不删除、不移动任何文件）
         internal bool SetBackgroundByName(string fileName)
         {
-            if (string.IsNullOrEmpty(fileName)) return false;
-            string full = Path.Combine(_backgroundFolder, fileName);
-            if (!File.Exists(full)) { LastBackgroundError = "背景图片不存在: " + fileName; return false; }
+            LastBackgroundError = null;
+            try
+            {
+                if (string.IsNullOrEmpty(fileName)) { LastBackgroundError = "背景图片文件名为空"; return false; }
+                string full = Path.Combine(_backgroundFolder, fileName);
+                if (!File.Exists(full)) { LastBackgroundError = "背景图片不存在: " + fileName; return false; }
 
-            Image probe = LoadImageUnlocked(full);
-            if (probe == null) { LastBackgroundError = "图片无法解码: " + fileName; return false; }
-            probe.Dispose();
+                // 图库里的文件也可能被外部改成坏图：解码失败必须按「换背景失败」处理，
+                // 不能让异常从菜单点击事件里冒出去（WinForms 未捕获异常会直接结束程序）。
+                Image probe = LoadImageUnlocked(full);
+                if (probe == null) { LastBackgroundError = "图片无法解码: " + fileName; ReportBackgroundFailure(); return false; }
+                probe.Dispose();
 
-            _currentBackground = Path.GetFileName(full);
-            SaveSettings();
-            LoadBackground();
-            return true;
+                _currentBackground = Path.GetFileName(full);
+                SaveSettings();
+                LoadBackground();
+                return true;
+            }
+            catch (Exception ex)
+            {
+                LastBackgroundError = ex.ToString();
+                ReportBackgroundFailure();
+                return false;
+            }
+        }
+
+        // 换背景失败时给用户一个明确提示；自检脚本里 QuietBackgroundErrors=true，只记录不弹窗
+        private static void ReportBackgroundFailure()
+        {
+            if (QuietBackgroundErrors) return;
+            MessageBox.Show(
+                string.Format(T("更换背景失败：{0}", "Failed to change background: {0}"),
+                    LastBackgroundError ?? ""),
+                T("错误", "Error"), MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
 
         private void PromptChangeBackground()
@@ -1012,9 +1053,9 @@ namespace CyberWishMachine
             string name = _lstDeities != null && _lstDeities.SelectedItem != null
                 ? _lstDeities.SelectedItem.ToString()
                 : null;
-            string text = GetDeityResponseText(name);
-            isDefaultText = (text == DefaultMeritText);
-            return text;
+            // 是否「默认文字」必须问数据来源（有没有配 txt），不能拿内容去和 DefaultMeritText 比对：
+            // 用户自己写的 txt 内容恰好也是「功德 +1」时，那样会被误判成默认文字。
+            return GetDeityResponseTextWithDefault(name, out isDefaultText);
         }
 
         // 新建受供者时随专属文件夹写入的默认弹出文字
@@ -1040,12 +1081,18 @@ namespace CyberWishMachine
 
             if (GetDeityNames().Count == 0)
             {
-                // 默认受供者：Assets\Deities\自己\ 内含纯黑形象、头衔与弹出文字
+                // 默认受供者：Assets\Deities\自己\ 内含纯黑形象、头衔与弹出文字。
+                // 只有目录和目录内容都不存在时才重建——用户删了图但留着 .meta/.wish 时，
+                // 不能把他的头衔和弹出文字重置成默认值。
                 string dir = DeityFolder(_deitiesFolder, DefaultDeityName);
-                Directory.CreateDirectory(dir);
-                CreateSolidColorImage(Path.Combine(dir, DefaultDeityName + ".png"), Color.Black, 512, 512);
-                File.WriteAllText(Path.Combine(dir, DefaultDeityName + ".meta"), DefaultDeityTitle);
-                WriteResponseTexts(dir, DefaultDeityTexts);
+                bool defDirHasFiles = Directory.Exists(dir) && Directory.GetFileSystemEntries(dir).Length > 0;
+                if (!defDirHasFiles)
+                {
+                    Directory.CreateDirectory(dir);
+                    CreateSolidColorImage(Path.Combine(dir, DefaultDeityName + ".png"), Color.Black, 512, 512);
+                    File.WriteAllText(Path.Combine(dir, DefaultDeityName + ".meta"), DefaultDeityTitle);
+                    WriteResponseTexts(dir, DefaultDeityTexts);
+                }
             }
 
             bool hasOfferingImg = Directory.GetFiles(_offeringsFolder)
@@ -1181,16 +1228,34 @@ namespace CyberWishMachine
                     if (!string.Equals(f, dest, StringComparison.OrdinalIgnoreCase))
                         File.Move(f, dest);
 
-                    string meta = Path.Combine(_deitiesFolder, name + ".meta");
-                    if (File.Exists(meta))
+                    // 早期版本把 meta、心愿、槽位记忆都平铺在 Deities 根下，一并收进专属文件夹
+                    foreach (string ext in new[] { ".meta", ".wish", ".offerings" })
                     {
-                        string metaDest = Path.Combine(dir, name + ".meta");
-                        if (!string.Equals(meta, metaDest, StringComparison.OrdinalIgnoreCase))
-                            File.Move(meta, metaDest);
+                        string src = Path.Combine(_deitiesFolder, name + ext);
+                        string dst = Path.Combine(dir, name + ext);
+                        if (File.Exists(src) && !string.Equals(src, dst, StringComparison.OrdinalIgnoreCase))
+                            File.Move(src, dst);
                     }
                 }
                 catch { }   // 迁移失败不影响启动
             }
+
+            // 早期平铺在 Deities 根下的 1.txt 没有名字可归属：
+            // 只有目录里恰好一个受供者时才敢搬进去，多选会搬错。
+            try
+            {
+                string flatText = Path.Combine(_deitiesFolder, "1.txt");
+                if (File.Exists(flatText))
+                {
+                    string[] dirs = Directory.GetDirectories(_deitiesFolder);
+                    if (dirs.Length == 1)
+                    {
+                        string dst = Path.Combine(dirs[0], "1.txt");
+                        if (!File.Exists(dst)) File.Move(flatText, dst);
+                    }
+                }
+            }
+            catch { }
         }
 
         private List<string> GetDeityNames()
@@ -1218,7 +1283,9 @@ namespace CyberWishMachine
         {
             Directory.CreateDirectory(DeityFolder(_deitiesFolder, deityName));
             string meta = Path.Combine(DeityFolder(_deitiesFolder, deityName), deityName + ".meta");
-            string text = title ?? "";
+            // 读的时候 GetTitle 会 Trim，写的时候也必须先 Trim，否则首尾空白存进去再读就"对不上"，
+            // 出现「没改过也被当成改过」的重复写盘与状态判断错误。
+            string text = (title ?? "").Trim();
             if (File.Exists(meta) && string.Equals(File.ReadAllText(meta), text, StringComparison.Ordinal)) return;
             File.WriteAllText(meta, text);
         }
@@ -1239,6 +1306,32 @@ namespace CyberWishMachine
             File.WriteAllText(path, text);
         }
 
+        // 每个受供者记住三台贡品位分别摆什么：<名字>.offerings，三行。
+        // 返回 null 表示这个受供者还没有记录；缺的行补空串。
+        private string[] GetOfferingSlots(string deityName)
+        {
+            string path = Path.Combine(DeityFolder(_deitiesFolder, deityName), deityName + ".offerings");
+            if (!File.Exists(path)) return null;
+            try
+            {
+                string[] lines = File.ReadAllLines(path);
+                var slots = new string[3];
+                for (int i = 0; i < 3; i++) slots[i] = i < lines.Length ? lines[i] : "";
+                return slots;
+            }
+            catch { return null; }
+        }
+
+        private void SetOfferingSlots(string deityName, string[] slots)
+        {
+            if (slots == null || slots.Length < 3) return;
+            Directory.CreateDirectory(DeityFolder(_deitiesFolder, deityName));
+            string path = Path.Combine(DeityFolder(_deitiesFolder, deityName), deityName + ".offerings");
+            string text = string.Join("\n", slots);
+            if (File.Exists(path) && string.Equals(File.ReadAllText(path), text, StringComparison.Ordinal)) return;
+            File.WriteAllText(path, text);
+        }
+
         // 取该受供者文件夹里随机一个 txt：null 表示用默认文字或不要文字效果。
         // 高倍速下缓存各受供者的 txt 内容，避免频繁读盘。
         private const int MERIT_CACHE_TTL_MS = 300;
@@ -1247,8 +1340,20 @@ namespace CyberWishMachine
         private string[] _meritCacheTexts;
         private long _meritCacheStamp;
 
+        // 注意：不要给 GetDeityResponseText 加重载——自检脚本用
+        // typeof(Form1).GetMethod("GetDeityResponseText", ...) 反射取方法，
+        // 有重载时会抛 AmbiguousMatchException 把语言回归整段打崩。
         private string GetDeityResponseText(string deityName)
         {
+            bool usedDefault;
+            return GetDeityResponseTextWithDefault(deityName, out usedDefault);
+        }
+
+        // usedDefault = 这次用的是兜底默认文字（没有文件夹 / 没有 txt / txt 全都读不了）。
+        // 返回 null 且 usedDefault=false 表示「用户配了空白 txt，不要飘字效果」。
+        private string GetDeityResponseTextWithDefault(string deityName, out bool usedDefault)
+        {
+            usedDefault = true;
             if (string.IsNullOrEmpty(deityName)) return DefaultMeritText;
 
             long now = Stopwatch.GetTimestamp();
@@ -1264,12 +1369,13 @@ namespace CyberWishMachine
 
             string[] texts = _meritCacheTexts;
             if (texts == null || texts.Length == 0) return DefaultMeritText;   // 没有文件夹或没有 txt
+            usedDefault = false;
             string picked = texts[_rnd.Next(texts.Length)];
             // 文件夹里确实配了 txt：以它的内容为准，内容为空就是「无文字效果」
             return string.IsNullOrEmpty(picked) ? null : picked;
         }
 
-        // 返回 null 表示「没有文件夹 / 没有 txt」，返回空数组表示「txt 全为空」
+        // 返回 null 表示「没有文件夹 / 没有 txt / 所有 txt 都读不了」，返回空数组表示「txt 全为空」
         private string[] ReadDeityResponseTexts(string deityName)
         {
             string dir = DeityFolder(_deitiesFolder, deityName);
@@ -1279,9 +1385,25 @@ namespace CyberWishMachine
                 var files = Directory.GetFiles(dir, "*.txt");
                 if (files.Length == 0) return null;
 
+                // 逐个文件读：某个 txt 被别的程序锁住/损坏时只跳过它。
+                // 原来整个循环套一个 try，坏一个文件就 return null，其它能正常读的飘字也一起丢了，
+                // 界面会从「用户配的文字」突然退回「功德 +1」。
                 var texts = new string[files.Length];
+                int ok = 0;
                 for (int i = 0; i < files.Length; i++)
-                    texts[i] = File.ReadAllText(files[i]).Trim();
+                {
+                    try
+                    {
+                        texts[ok] = File.ReadAllText(files[i]).Trim();
+                        ok++;
+                    }
+                    catch
+                    {
+                        // 读不了就跳过这一个文件
+                    }
+                }
+                if (ok == 0) return null;          // 一个都读不了，当成没配 txt
+                if (ok != texts.Length) Array.Resize(ref texts, ok);
                 return texts;
             }
             catch
@@ -1297,6 +1419,25 @@ namespace CyberWishMachine
         // 拖入生成时的默认飘字。属于素材数据，不随界面语言翻译。
         internal const string DraggedDeityDefaultText = "这次一定过";
 
+        // 上一次拖入导入里真正失败（坏图、取不到图标、写盘失败）的数量与首个名字。
+        // 只给 DragDrop 弹提示用；自检脚本直接反射调 Import* 方法，不经过 DragDrop，不受影响。
+        private static int _lastImportFailures;
+        private static string _lastImportFailureSample;
+
+        private static void ReportImportFailures()
+        {
+            int failed = _lastImportFailures;
+            if (failed <= 0) return;
+            string sample = _lastImportFailureSample;
+            _lastImportFailures = 0;
+            _lastImportFailureSample = null;
+            MessageBox.Show(
+                string.Format(T("有 {0} 项拖入失败（例如「{1}」）：文件可能已损坏或无法读取。",
+                        "{0} item(s) failed to import (e.g. \"{1}\"): the file may be corrupt or unreadable."),
+                    failed, sample ?? ""),
+                T("拖入失败", "Import failed"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+
         private void PbDeity_DragEnter(object sender, DragEventArgs e)
         {
             e.Effect = e.Data != null && e.Data.GetDataPresent(DataFormats.FileDrop)
@@ -1310,6 +1451,7 @@ namespace CyberWishMachine
             var paths = e.Data.GetData(DataFormats.FileDrop) as string[];
             if (paths == null || paths.Length == 0) return;
             ImportDeitiesFromPaths(paths);
+            ReportImportFailures();
         }
 
         // 把一批路径各自变成一个受供者，返回真正新建的数量。
@@ -1317,6 +1459,9 @@ namespace CyberWishMachine
         internal int ImportDeitiesFromPaths(string[] paths)
         {
             if (paths == null || paths.Length == 0) return 0;
+
+            _lastImportFailures = 0;
+            _lastImportFailureSample = null;
 
             int created = 0;
             string last = null;
@@ -1332,17 +1477,20 @@ namespace CyberWishMachine
                 if (string.IsNullOrEmpty(name)) name = UniqueFallbackDeityName();
 
                 string dir = DeityFolder(_deitiesFolder, name);
-                if (Directory.Exists(dir) || FindDeityImage(name) != null)
+                if (FindDeityImage(name) != null)
                 {
                     last = name;   // 已经有了：选中它，不覆盖
                     continue;
                 }
 
+                // 同名目录还在但没有图片：可能是用户删了图、目录里还留着
+                // .meta/.wish/1.txt 等数据。只补图片，不能整目录删掉。
+                bool dirExisted = Directory.Exists(dir);
                 bool madeDir = false;
                 try
                 {
                     Directory.CreateDirectory(dir);
-                    madeDir = true;
+                    madeDir = !dirExisted;
 
                     if (!TrySaveDraggedImage(path, dir, name))
                     {
@@ -1351,33 +1499,19 @@ namespace CyberWishMachine
                         // 快捷方式先取 .lnk 自身的图标（shell 会用它自定义的 IconLocation，
                         // 例如 Edge 的 PWA 快捷方式指向 msedge_proxy.exe，但显示的是站点图标），
                         // 取不到才回退到目标文件的图标。
-                        Bitmap icon = null;
-                        if (Directory.Exists(path))
-                        {
-                            icon = ShellThumbnailExtractor.Extract(path);
-                            // 缩略图缓存里还没有这张图时，shell 只给一个空文件夹图标；
-                            // 改用文件夹里的图片自己拼一张，头像才看得出里面有什么
-                            if (icon == null || FolderPreview.IsPlainFolderIcon(icon, path))
-                            {
-                                if (icon != null) icon.Dispose();
-                                icon = FolderPreview.Build(path, 256);
-                            }
-                        }
-                        if (icon == null) icon = ShellIconExtractor.Extract(path);
-                        if (icon == null)
-                        {
-                            string iconTarget = ResolveShortcutTarget(path);
-                            if (iconTarget != null) icon = ShellIconExtractor.Extract(iconTarget);
-                        }
-                        using (icon)
+                        using (Bitmap icon = CreateShellIconFromPath(path))
                         {
                             if (icon == null) throw new InvalidOperationException("无法提取图标");
                             icon.Save(Path.Combine(dir, name + ".png"), ImageFormat.Png);
                         }
                     }
 
-                    SetTitle(name, "");
-                    File.WriteAllText(Path.Combine(dir, "1.txt"), DraggedDeityDefaultText);
+                    // 只有全新目录才写默认头衔与弹字；旧目录里的是用户数据，保留
+                    if (madeDir)
+                    {
+                        SetTitle(name, "");
+                        File.WriteAllText(Path.Combine(dir, "1.txt"), DraggedDeityDefaultText);
+                    }
                     created++;
                     last = name;
                 }
@@ -1385,6 +1519,8 @@ namespace CyberWishMachine
                 {
                     // 失败就清掉半成品文件夹，别留下无法显示的空受供者
                     if (madeDir) { try { Directory.Delete(dir, true); } catch { } }
+                    _lastImportFailures++;
+                    if (_lastImportFailureSample == null) _lastImportFailureSample = name;
                 }
             }
 
@@ -1404,12 +1540,218 @@ namespace CyberWishMachine
             string ext = Path.GetExtension(path).ToLowerInvariant();
             if (!ImageExts.Contains(ext)) return false;
 
-            Image probe = LoadImageUnlocked(path);
-            if (probe == null) return false;
-            probe.Dispose();
+            // 扩展名像图片不等于文件真能解码：坏图/被截断的图在这里会抛 ArgumentException。
+            // 必须当成「不是图片」返回 false 交给后面的图标提取，
+            // 否则异常会传到 ImportDeitiesFromPaths 的 catch，整个导入被静默丢弃。
+            try
+            {
+                Image probe = LoadImageUnlocked(path);
+                if (probe == null) return false;
+                probe.Dispose();
+            }
+            catch
+            {
+                return false;
+            }
 
-            File.Copy(path, Path.Combine(dir, name + ext), false);
-            return true;
+            try
+            {
+                File.Copy(path, Path.Combine(dir, name + ext), false);
+                return true;
+            }
+            catch
+            {
+                return false;   // 复制失败（被占用等）同样退回图标提取
+            }
+        }
+
+        // 取一个路径在资源管理器里显示的样子：文件夹是里面图片拼成的缩略图，
+        // 快捷方式优先它自己的图标（shell 会用它的 IconLocation，也就没有小箭头），
+        // 其它文件用关联图标。
+        private static Bitmap CreateShellIconFromPath(string path)
+        {
+            try
+            {
+                Bitmap icon = null;
+                if (Directory.Exists(path))
+                {
+                    icon = ShellThumbnailExtractor.Extract(path);
+                    // 缩略图缓存里还没有这张图时，shell 只给一个空文件夹图标；
+                    // 改用文件夹里的图片自己拼一张，头像才看得出里面有什么
+                    if (icon == null || FolderPreview.IsPlainFolderIcon(icon, path))
+                    {
+                        if (icon != null) icon.Dispose();
+                        icon = FolderPreview.Build(path, 256);
+                    }
+                }
+                if (icon == null) icon = ShellIconExtractor.Extract(path);
+                if (icon == null)
+                {
+                    string iconTarget = ResolveShortcutTarget(path);
+                    if (iconTarget != null) icon = ShellIconExtractor.Extract(iconTarget);
+                }
+                return icon;
+            }
+            catch
+            {
+                // 路径解析失败（损坏的快捷方式、无权限目录、里层图片坏掉）时退回「无法提取图标」，
+                // 让调用方走正常的失败清理，而不是让异常穿透整个拖入流程。
+                return null;
+            }
+        }
+
+        // ================================================================
+        //  贡品区拖入：文件/文件夹/快捷方式/图片 -> 同名贡品
+        // ================================================================
+
+        private void OfferingArea_DragEnter(object sender, DragEventArgs e)
+        {
+            e.Effect = e.Data != null && e.Data.GetDataPresent(DataFormats.FileDrop)
+                ? DragDropEffects.Copy
+                : DragDropEffects.None;
+        }
+
+        private void PbOfferingSlot_DragDrop(int slotIndex, DragEventArgs e)
+        {
+            if (e.Data == null || !e.Data.GetDataPresent(DataFormats.FileDrop)) return;
+            var paths = e.Data.GetData(DataFormats.FileDrop) as string[];
+            if (paths == null || paths.Length == 0) return;
+            ImportOfferingsFromPaths(paths, slotIndex);
+            ReportImportFailures();
+        }
+
+        private void LstOfferings_DragDrop(object sender, DragEventArgs e)
+        {
+            if (e.Data == null || !e.Data.GetDataPresent(DataFormats.FileDrop)) return;
+            var paths = e.Data.GetData(DataFormats.FileDrop) as string[];
+            if (paths == null || paths.Length == 0) return;
+            ImportOfferingsFromPaths(paths, -1);
+            ReportImportFailures();
+        }
+
+        // 把一批路径各自变成一个贡品，返回真正新建的数量。
+        // slotIndex >= 0 表示把最后成功的那件放进这台贡品位；-1 表示只选中列表。
+        // 同名贡品已存在时只选中它：不覆盖、不生成「(2)」。
+        internal int ImportOfferingsFromPaths(string[] paths, int slotIndex)
+        {
+            if (paths == null || paths.Length == 0) return 0;
+
+            _lastImportFailures = 0;
+            _lastImportFailureSample = null;
+
+            int created = 0;
+            string last = null;
+
+            foreach (string raw in paths)
+            {
+                if (string.IsNullOrEmpty(raw)) continue;
+
+                string path = raw;
+                try { path = Path.GetFullPath(raw); } catch { }
+
+                string name = SuggestDeityName(path);
+                if (string.IsNullOrEmpty(name)) name = UniqueFallbackOfferingName();
+
+                if (FindImageFile(_offeringsFolder, name) != null)
+                {
+                    last = name;   // 已经有了：选中它，不覆盖
+                    continue;
+                }
+
+                try
+                {
+                    Directory.CreateDirectory(_offeringsFolder);
+
+                    // 图片直接复制原图；其它取它在资源管理器里的图标存成 png
+                    if (!TryCopyOfferingImage(path, _offeringsFolder, name))
+                    {
+                        using (Bitmap icon = CreateShellIconFromPath(path))
+                        {
+                            if (icon == null)
+                            {
+                                // 取不到图标就不留空壳，但要记下来，拖入结束后告诉用户哪一项没进来
+                                _lastImportFailures++;
+                                if (_lastImportFailureSample == null) _lastImportFailureSample = name;
+                                continue;
+                            }
+                            icon.Save(Path.Combine(_offeringsFolder, name + ".png"), ImageFormat.Png);
+                        }
+                    }
+
+                    created++;
+                    last = name;
+                }
+                catch
+                {
+                    // 失败别留下半截文件
+                    foreach (string ext in ImageExts)
+                    {
+                        try { File.Delete(Path.Combine(_offeringsFolder, name + ext)); } catch { }
+                    }
+                    _lastImportFailures++;
+                    if (_lastImportFailureSample == null) _lastImportFailureSample = name;
+                }
+            }
+
+            if (last != null)
+            {
+                LoadOfferings();
+                RefreshOfferingCombos();
+                if (slotIndex >= 0 && slotIndex < 3)
+                {
+                    int slotIdx = _cmbOfferingSlots[slotIndex].Items.IndexOf(last);
+                    if (slotIdx >= 0)
+                    {
+                        _cmbOfferingSlots[slotIndex].SelectedIndex = slotIdx;
+                        OfferingCombo_SelectedIndexChanged(slotIndex);   // 索引没变时事件不触发，补一次
+                    }
+                }
+                int listIdx = _lstOfferings.Items.IndexOf(last);
+                if (listIdx >= 0) _lstOfferings.SelectedIndex = listIdx;
+            }
+            return created;
+        }
+
+        // 图片文件直接复制原图；返回 false 表示要走图标提取
+        private bool TryCopyOfferingImage(string path, string folder, string name)
+        {
+            if (!File.Exists(path)) return false;
+            string ext = Path.GetExtension(path).ToLowerInvariant();
+            if (!ImageExts.Contains(ext)) return false;
+
+            // 坏图/截断的图这里会抛 ArgumentException，按「不是图片」返回 false 走图标兜底
+            try
+            {
+                Image probe = LoadImageUnlocked(path);
+                if (probe == null) return false;
+                probe.Dispose();
+            }
+            catch
+            {
+                return false;
+            }
+
+            try
+            {
+                File.Copy(path, Path.Combine(folder, name + ext), false);
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        // 连文件名都拿不到时用「贡品」「贡品 (2)」…
+        private string UniqueFallbackOfferingName()
+        {
+            string baseName = T("贡品", "Offering");
+            string candidate = baseName;
+            for (int n = 2; FindImageFile(_offeringsFolder, candidate) != null; n++)
+            {
+                candidate = baseName + " (" + n + ")";
+            }
+            return candidate;
         }
 
         // 名字取文件/文件夹名去掉扩展名；非法字符换成下划线，过长的截断。
@@ -1433,9 +1775,28 @@ namespace CyberWishMachine
         {
             if (string.IsNullOrEmpty(name)) return null;
             foreach (char c in Path.GetInvalidFileNameChars()) name = name.Replace(c, '_');
-            name = name.Trim().TrimEnd('.');
+            name = name.Trim();
             if (name.Length > 60) name = name.Substring(0, 60);
+            name = name.TrimEnd(' ', '.');   // 先截断再去尾点，否则截断后可能又以点结尾
+            if (name.Length == 0) return null;
+            if (IsReservedDeviceName(name)) name += "_";   // CON、NUL、COM1 这些不能当名字
             return name;
+        }
+
+        // Windows 保留设备名（不区分大小写，带扩展名同样保留）不能做文件/目录名
+        private static bool IsReservedDeviceName(string name)
+        {
+            string bare = Path.GetFileNameWithoutExtension(name).ToUpperInvariant();
+            switch (bare)
+            {
+                case "CON": case "PRN": case "AUX": case "NUL":
+                case "COM1": case "COM2": case "COM3": case "COM4": case "COM5":
+                case "COM6": case "COM7": case "COM8": case "COM9":
+                case "LPT1": case "LPT2": case "LPT3": case "LPT4": case "LPT5":
+                case "LPT6": case "LPT7": case "LPT8": case "LPT9":
+                    return true;
+            }
+            return false;
         }
 
         // 空白名 .lnk 的兜底名字：取它真正指向的文件名（如 WeChat.exe → WeChat）
@@ -1526,15 +1887,20 @@ namespace CyberWishMachine
             }
         }
 
-        // 右键头像：打开该受供者的飘字文件夹（*.txt 每个文件一条候选文字）
+        // 右键头像：编辑该受供者目录下的飘字文件（*.txt，每个文件一条候选文字）
         internal ContextMenuStrip BuildDeityMenu()
         {
             var menu = new ContextMenuStrip();
             string name = CurrentDeityName();
-            var edit = new ToolStripMenuItem(T("编辑飘字（打开文件夹）", "Edit popping texts (open folder)"));
+            var edit = new ToolStripMenuItem(T("编辑飘字…", "Edit popping texts…"));
             edit.Enabled = !string.IsNullOrEmpty(name);
-            edit.Click += (s, e) => OpenDeityTextFolder();
+            edit.Click += (s, e) => EditDeityTexts();
             menu.Items.Add(edit);
+
+            var open = new ToolStripMenuItem(T("打开受供者文件夹", "Open deity folder"));
+            open.Enabled = !string.IsNullOrEmpty(name);
+            open.Click += (s, e) => OpenDeityTextFolder();
+            menu.Items.Add(open);
             return menu;
         }
 
@@ -1544,6 +1910,27 @@ namespace CyberWishMachine
             BuildDeityMenu().Show(_pbDeity, e.Location);
         }
 
+        // 打开飘字编辑窗口：直接改 txt 内容，不经过系统资源管理器
+        private void EditDeityTexts()
+        {
+            string name = CurrentDeityName();
+            if (string.IsNullOrEmpty(name)) return;
+
+            string dir = DeityFolder(_deitiesFolder, name);
+            if (!Directory.Exists(dir))
+            {
+                MessageBox.Show(string.Format(T("找不到受供者文件夹：{0}", "Deity folder not found: {0}"), dir),
+                    T("提示", "Notice"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            using (var dlg = new DeityTextEditorForm(dir, name))
+            {
+                dlg.ShowDialog(this);
+            }
+        }
+
+        // 打开受供者文件夹：交给系统资源管理器；失败时提示可改用“编辑飘字…”
         private void OpenDeityTextFolder()
         {
             string name = CurrentDeityName();
@@ -1563,8 +1950,295 @@ namespace CyberWishMachine
             }
             catch (Exception ex)
             {
-                MessageBox.Show(string.Format(T("打开文件夹失败：{0}", "Failed to open folder: {0}"), ex.Message),
+                WriteLog("打开飘字文件夹失败: " + dir + " | " + ex.Message);
+                MessageBox.Show(string.Format(
+                    T("打开文件夹失败：{0}\n\n可以改用右键菜单里的“编辑飘字…”。",
+                      "Failed to open folder: {0}\n\nTry “Edit popping texts…” in the context menu instead."),
+                    ex.Message),
                     T("错误", "Error"), MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
+        // 飘字编辑窗口：左侧列出目录下的 *.txt，右侧改内容，保存写回。
+        // 不新起 explorer.exe，也不走 Shell COM，避开 0xc0000142 / COM 卡死。
+        private sealed class DeityTextEditorForm : Form
+        {
+            private readonly string _dir;
+            private readonly ListBox _list;
+            private readonly TextBox _editor;
+            private readonly Label _hint;
+            private string _current;
+            private string _loadedText;
+            // ReloadFiles 重建列表时会连续触发 SelectedIndexChanged，
+            // 那期间必须禁止「把编辑框内容写回上一个文件」的自动保存逻辑。
+            private bool _suppressCommit;
+
+            internal DeityTextEditorForm(string dir, string name)
+            {
+                _dir = dir;
+                Text = T("编辑飘字 - ", "Edit popping texts - ") + name;
+                ClientSize = new Size(620, 420);
+                StartPosition = FormStartPosition.CenterParent;
+                FormBorderStyle = FormBorderStyle.Sizable;
+                MaximizeBox = true;
+                MinimizeBox = false;
+                ShowInTaskbar = false;
+                Font = new Font("Microsoft YaHei UI", 9F);
+
+                var lblFiles = new Label
+                {
+                    Text = T("飘字文件", "Text files"),
+                    Location = new Point(12, 10),
+                    Size = new Size(170, 20)
+                };
+                _list = new ListBox
+                {
+                    Location = new Point(12, 32),
+                    Size = new Size(170, 310),
+                    Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Bottom,
+                    IntegralHeight = false
+                };
+                _list.SelectedIndexChanged += (s, e) => LoadSelected();
+
+                var lblText = new Label
+                {
+                    Text = T("内容（一行一条，留空则不飘字）", "Content (one line each; empty = no popping text)"),
+                    Location = new Point(194, 10),
+                    Size = new Size(414, 20)
+                };
+                _editor = new TextBox
+                {
+                    Multiline = true,
+                    ScrollBars = ScrollBars.Vertical,
+                    AcceptsReturn = true,
+                    Location = new Point(194, 32),
+                    Size = new Size(414, 278),
+                    Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom
+                };
+                _hint = new Label
+                {
+                    Location = new Point(194, 316),
+                    Size = new Size(414, 26),
+                    Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom,
+                    ForeColor = Color.Gray,
+                    AutoEllipsis = true,
+                    Text = dir
+                };
+
+                Controls.Add(lblFiles);
+                Controls.Add(_list);
+                Controls.Add(lblText);
+                Controls.Add(_editor);
+                Controls.Add(_hint);
+
+                AddButton(T("新建", "New"), 194, delegate { NewFile(); });
+                AddButton(T("删除", "Delete"), 282, delegate { DeleteFile(); });
+                AddButton(T("保存", "Save"), 370, delegate { SaveCurrent(); });
+                AddButton(T("关闭", "Close"), 458, delegate { Close(); });
+
+                FormClosing += (s, e) => { if (!CommitPending()) e.Cancel = true; };
+                ReloadFiles(null);
+            }
+
+            private void AddButton(string text, int x, EventHandler onClick)
+            {
+                var btn = new Button
+                {
+                    Text = text,
+                    Location = new Point(x, ClientSize.Height - 40),
+                    Size = new Size(80, 28),
+                    Anchor = AnchorStyles.Left | AnchorStyles.Bottom
+                };
+                btn.Click += onClick;
+                Controls.Add(btn);
+            }
+
+            private static int CompareTextFiles(string a, string b)
+            {
+                int na, nb;
+                if (int.TryParse(Path.GetFileNameWithoutExtension(a), out na)
+                    && int.TryParse(Path.GetFileNameWithoutExtension(b), out nb))
+                {
+                    return na.CompareTo(nb);
+                }
+                return string.Compare(Path.GetFileName(a), Path.GetFileName(b), StringComparison.OrdinalIgnoreCase);
+            }
+
+            private void ReloadFiles(string selectPath)
+            {
+                // Items.Clear/SelectedIndex 变化都会同步触发 SelectedIndexChanged→LoadSelected，
+                // 这里先关掉自动提交，避免把正在编辑的旧文件内容误写到新选中的文件上。
+                _suppressCommit = true;
+                try
+                {
+                    string[] files;
+                    try
+                    {
+                        files = Directory.GetFiles(_dir, "*.txt");
+                    }
+                    catch
+                    {
+                        files = new string[0];
+                    }
+                    Array.Sort(files, CompareTextFiles);
+
+                    _list.BeginUpdate();
+                    _list.Items.Clear();
+                    foreach (string f in files) _list.Items.Add(Path.GetFileName(f));
+                    _list.EndUpdate();
+
+                    int index = -1;
+                    if (selectPath != null)
+                    {
+                        for (int i = 0; i < files.Length; i++)
+                        {
+                            if (string.Equals(files[i], selectPath, StringComparison.OrdinalIgnoreCase))
+                            {
+                                index = i;
+                                break;
+                            }
+                        }
+                    }
+                    if (index < 0 && files.Length > 0) index = 0;
+                    _list.SelectedIndex = index;
+                    if (index < 0)
+                    {
+                        _current = null;
+                        _loadedText = "";
+                        _editor.Text = "";
+                        _editor.Enabled = false;
+                    }
+                }
+                finally
+                {
+                    _suppressCommit = false;
+                }
+            }
+
+            private void LoadSelected()
+            {
+                // 切换前先把当前文件改到一半的内容写回去（ReloadFiles 期间已被抑制）
+                if (!CommitPending())
+                {
+                    // 保存失败：别切文件，否则编辑框里的内容会被下一个文件覆盖
+                    int back = _current == null ? -1 : _list.Items.IndexOf(Path.GetFileName(_current));
+                    if (back >= 0 && back != _list.SelectedIndex)
+                    {
+                        _suppressCommit = true;
+                        try { _list.SelectedIndex = back; }
+                        finally { _suppressCommit = false; }
+                    }
+                    return;
+                }
+
+                int index = _list.SelectedIndex;
+                if (index < 0)
+                {
+                    _current = null;
+                    _loadedText = "";
+                    _editor.Text = "";
+                    _editor.Enabled = false;
+                    return;
+                }
+
+                string file = Path.Combine(_dir, _list.Items[index].ToString());
+                _current = file;
+                _editor.Enabled = true;
+                try
+                {
+                    _editor.Text = File.Exists(file) ? File.ReadAllText(file) : "";
+                }
+                catch
+                {
+                    _editor.Text = "";
+                }
+                _loadedText = _editor.Text;
+            }
+
+            private void SaveCurrent()
+            {
+                if (_current == null) return;
+                try
+                {
+                    File.WriteAllText(_current, _editor.Text, new UTF8Encoding(false));
+                    _loadedText = _editor.Text;
+                    _hint.Text = T("已保存：", "Saved: ") + _current;
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show(this, ex.Message, T("保存失败", "Save failed"),
+                        MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
+            }
+
+            // 把编辑框里尚未保存的改动写回 _current。切换文件/新建/关闭前都要先调一次，
+            // 否则改了 1.txt 直接点 2.txt，1.txt 的修改就被 LoadSelected 直接覆盖丢掉了。
+            private bool CommitPending()
+            {
+                if (_suppressCommit || _current == null) return true;
+                if (string.Equals(_editor.Text, _loadedText, StringComparison.Ordinal)) return true;
+                try
+                {
+                    File.WriteAllText(_current, _editor.Text, new UTF8Encoding(false));
+                    _loadedText = _editor.Text;
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    // 以前这里静默吞掉，只看得到「切过去内容没了」。现在提示出来，
+                    // 关闭窗口时也会因此取消关闭，给用户补救机会。
+                    MessageBox.Show(this, string.Format(T("保存「{0}」失败：{1}\n修改还在编辑框里，请重试或复制备份。",
+                            "Failed to save \"{0}\": {1}\nYour edits are still in the editor; retry or copy them out."),
+                            Path.GetFileName(_current), ex.Message),
+                        T("保存失败", "Save failed"), MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return false;
+                }
+            }
+
+            private void NewFile()
+            {
+                if (!CommitPending()) return;   // 新建会切走当前文件，保存失败就别切
+
+                int n = 1;
+                while (File.Exists(Path.Combine(_dir, n + ".txt"))) n++;
+                string path = Path.Combine(_dir, n + ".txt");
+                try
+                {
+                    File.WriteAllText(path, "", new UTF8Encoding(false));
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show(this, ex.Message, T("新建失败", "New file failed"),
+                        MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return;
+                }
+                ReloadFiles(path);
+                _editor.Focus();
+            }
+
+            private void DeleteFile()
+            {
+                if (_current == null) return;
+                if (MessageBox.Show(this, string.Format(T("确定删除 {0}？", "Delete {0}?"),
+                        Path.GetFileName(_current)),
+                    T("删除飘字文件", "Delete text file"), MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Question) != DialogResult.Yes)
+                {
+                    return;
+                }
+
+                try
+                {
+                    File.Delete(_current);
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show(this, ex.Message, T("删除失败", "Delete failed"),
+                        MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return;
+                }
+                _current = null;
+                ReloadFiles(null);
             }
         }
 
@@ -1908,9 +2582,17 @@ namespace CyberWishMachine
                     g.Clear(Color.White);
                     for (int i = 0; i < files.Length; i++)
                     {
-                        using (Image img = LoadImageUnlocked(files[i]))
+                        // 单张图坏掉/被占用时只跳过这一格。原来异常会从 using 里抛出去，
+                        // 既让整个文件夹缩略图生成失败，又没有释放 bmp。
+                        try
                         {
-                            if (img != null) DrawFilled(g, img, rects[i]);
+                            using (Image img = LoadImageUnlocked(files[i]))
+                            {
+                                if (img != null) DrawFilled(g, img, rects[i]);
+                            }
+                        }
+                        catch
+                        {
                         }
                     }
                 }
@@ -2054,7 +2736,7 @@ namespace CyberWishMachine
 
         private void WriteLog(string message)
         {
-            if (_logFailed || string.IsNullOrEmpty(_logFile)) return;
+            if (string.IsNullOrEmpty(_logFile) || _logFailures >= 20) return;
             try
             {
                 if (!_logFolderReady)
@@ -2076,19 +2758,30 @@ namespace CyberWishMachine
                 string line = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  " + message + "\r\n";
                 File.AppendAllText(_logFile, line, new System.Text.UTF8Encoding(false));
                 _logBytes += System.Text.Encoding.UTF8.GetByteCount(line);
+                _logFailures = 0;   // 写成功就清零，磁盘恢复后日志能继续记
             }
             catch
             {
-                _logFailed = true;   // 写不了就放弃，避免每次上贡都抛异常拖慢界面
+                // 偶尔失败（文件被占用、磁盘满）不该永久关闭日志，
+                // 连续失败 20 次才放弃，避免每次上贡都抛异常拖慢界面
+                _logFailures++;
             }
         }
 
         // 切分：incense.log -> incense.1.log（只保留一代，避免无限增长）
         private void RotateLog()
         {
-            string bak = Path.Combine(_logFolder, "incense.1.log");
-            if (File.Exists(bak)) File.Delete(bak);
-            if (File.Exists(_logFile)) File.Move(_logFile, bak);
+            try
+            {
+                string bak = Path.Combine(_logFolder, "incense.1.log");
+                if (File.Exists(bak)) File.Delete(bak);
+                if (File.Exists(_logFile)) File.Move(_logFile, bak);
+            }
+            catch
+            {
+                // 备份失败（文件被占用等）就清空当前日志，至少让它还能继续写
+                try { File.WriteAllText(_logFile, "", new System.Text.UTF8Encoding(false)); } catch { }
+            }
         }
 
         // 记录一次上贡
@@ -2110,6 +2803,10 @@ namespace CyberWishMachine
         private bool _suppressListEvents;
         // 回填输入框期间不写盘
         private bool _syncingDeityFields;
+        // 还原贡品位期间不写盘，避免把别的受供者的配置覆盖过来
+        private bool _restoringOfferingSlots;
+        // 现在这三台贡品位属于谁（切换前用它把旧值落盘）
+        private string _offeringSlotsDeity;
 
         private void LoadDeities()
         {
@@ -2161,15 +2858,31 @@ namespace CyberWishMachine
                 .Select(f => Path.GetFileNameWithoutExtension(f))
                 .ToArray();
 
-            for (int i = 0; i < 3; i++)
+            _restoringOfferingSlots = true;   // 填默认值不算用户改配置
+            try
             {
-                _cmbOfferingSlots[i].Items.Clear();
-                _cmbOfferingSlots[i].Items.AddRange(names);
+                for (int i = 0; i < 3; i++)
+                {
+                    _cmbOfferingSlots[i].Items.Clear();
+                    _cmbOfferingSlots[i].Items.AddRange(names);
 
-                if (i < names.Length)
-                    _cmbOfferingSlots[i].SelectedIndex = i;
-                else if (names.Length > 0)
-                    _cmbOfferingSlots[i].SelectedIndex = 0;
+                    if (i < names.Length)
+                        _cmbOfferingSlots[i].SelectedIndex = i;
+                    else if (names.Length > 0)
+                        _cmbOfferingSlots[i].SelectedIndex = 0;
+                }
+            }
+            finally
+            {
+                _restoringOfferingSlots = false;
+            }
+
+            // 构造时 LoadDeities 先跑，那时下拉框还是空的；这里填好之后补一次还原
+            string current = CurrentDeityName();
+            if (current != null)
+            {
+                RestoreOfferingSlotsFor(current);
+                _offeringSlotsDeity = current;
             }
         }
 
@@ -2179,16 +2892,30 @@ namespace CyberWishMachine
                 .Select(f => Path.GetFileNameWithoutExtension(f))
                 .ToArray();
 
-            for (int i = 0; i < 3; i++)
+            // Items.Clear/SelectedIndex 会触发 OfferingCombo_SelectedIndexChanged，
+            // 那一刻下拉框还是半截状态，写盘会把别的贡品记进当前受供者的槽位。
+            bool oldSuppress = _suppressListEvents;
+            bool oldRestoring = _restoringOfferingSlots;
+            _suppressListEvents = true;
+            _restoringOfferingSlots = true;
+            try
             {
-                string prev = _cmbOfferingSlots[i].SelectedItem as string;
-                _cmbOfferingSlots[i].Items.Clear();
-                _cmbOfferingSlots[i].Items.AddRange(names);
+                for (int i = 0; i < 3; i++)
+                {
+                    string prev = _cmbOfferingSlots[i].SelectedItem as string;
+                    _cmbOfferingSlots[i].Items.Clear();
+                    _cmbOfferingSlots[i].Items.AddRange(names);
 
-                if (prev != null && names.Contains(prev))
-                    _cmbOfferingSlots[i].SelectedItem = prev;
-                else if (names.Length > 0)
-                    _cmbOfferingSlots[i].SelectedIndex = Math.Min(i, names.Length - 1);
+                    if (prev != null && names.Contains(prev))
+                        _cmbOfferingSlots[i].SelectedItem = prev;
+                    else if (names.Length > 0)
+                        _cmbOfferingSlots[i].SelectedIndex = Math.Min(i, names.Length - 1);
+                }
+            }
+            finally
+            {
+                _suppressListEvents = oldSuppress;
+                _restoringOfferingSlots = oldRestoring;
             }
         }
 
@@ -2223,6 +2950,179 @@ namespace CyberWishMachine
             catch { }
         }
 
+        // 名字框回车/离开焦点：把当前受供者的专属文件夹整体改名，左边列表同步。
+        // 名字即目录名，所以这里必须挪目录，而不是只改显示。
+        private void TxtDeityName_InputCommitted(object sender, EventArgs e)
+        {
+            if (_syncingDeityFields) return;
+
+            string oldName = CurrentDeityName();
+            if (string.IsNullOrEmpty(oldName)) return;
+
+            string newName = CleanDeityName(_txtDeityName.InputText);
+            if (string.IsNullOrEmpty(newName))
+            {
+                _txtDeityName.InputText = oldName;   // 名字不能留空
+                return;
+            }
+            if (string.Equals(newName, oldName, StringComparison.Ordinal))
+            {
+                _txtDeityName.InputText = oldName;   // 顺手回填去掉空白后的规范名字
+                return;
+            }
+
+            // 只有大小写不同也算改名（Windows 目录本来不分大小写），其余重名直接拒绝
+            if (!string.Equals(newName, oldName, StringComparison.OrdinalIgnoreCase)
+                && GetDeityNames().Any(n => string.Equals(n, newName, StringComparison.OrdinalIgnoreCase)))
+            {
+                MessageBox.Show(string.Format(T("已存在名为「{0}」的受供者！", "A deity named \"{0}\" already exists!"), newName),
+                    T("提示", "Notice"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                _txtDeityName.InputText = oldName;
+                return;
+            }
+
+            string err = ApplyDeityRename(oldName, newName);
+            if (err != null)
+            {
+                WriteLog("受供者改名失败: " + oldName + " -> " + newName + " | " + err);
+                MessageBox.Show(string.Format(T("改名失败：{0}", "Rename failed: {0}"), err),
+                    T("错误", "Error"), MessageBoxButtons.OK, MessageBoxIcon.Error);
+                // 可能目录已经挪过去了，回填以列表当前实际选中项为准
+                _txtDeityName.InputText = CurrentDeityName() ?? oldName;
+                return;
+            }
+
+            _txtDeityName.InputText = newName;   // 回填清理后的正式名字
+        }
+
+        // 受供者改名：整体挪动专属文件夹，并把文件夹内以旧名命名的文件（形象图、头衔、
+        // 心愿、贡品位记忆）一并换成新名前缀。返回 null 表示成功。
+        internal string ApplyDeityRename(string oldName, string newName)
+        {
+            if (string.IsNullOrEmpty(newName)) return T("名称不能为空", "Name cannot be empty");
+
+            string oldDir = DeityFolder(_deitiesFolder, oldName);
+            string newDir = DeityFolder(_deitiesFolder, newName);
+            if (!Directory.Exists(oldDir)) return T("找不到受供者文件夹", "Deity folder not found");
+
+            bool caseOnly = string.Equals(oldDir, newDir, StringComparison.OrdinalIgnoreCase);
+
+            try
+            {
+                if (!caseOnly && Directory.Exists(newDir))
+                    return T("已存在同名受供者", "A deity with that name already exists");
+
+                FlushOfferingSlots();   // 三台位先落盘，随后随文件一起改名
+
+                if (caseOnly)
+                {
+                    // 只改大小写：Windows 路径不分大小写，直接 Move 不会生效，先绕临时目录
+                    string temp = oldDir + ".renaming";
+                    if (Directory.Exists(temp)) Directory.Delete(temp, true);
+                    Directory.Move(oldDir, temp);
+                    Directory.Move(temp, newDir);
+                }
+                else
+                {
+                    Directory.Move(oldDir, newDir);
+                }
+                RenameDeityInnerFiles(newDir, oldName, newName);
+            }
+            catch (Exception ex)
+            {
+                // 目录可能已经挪过去、内部文件还没改完：先尽量回滚到旧名，
+                // 别留下「列表还是旧名、磁盘半新半旧」这种对不上的状态。
+                string rollbackErr = TryRollbackDeityRename(oldDir, newDir, oldName, newName, caseOnly);
+                _offeringSlotsDeity = null;
+                try
+                {
+                    string actual = Directory.Exists(newDir) ? newName : oldName;
+                    LoadDeities();
+                    int i = _lstDeities.Items.IndexOf(actual);
+                    if (i >= 0) _lstDeities.SelectedIndex = i;
+                }
+                catch { }
+                if (rollbackErr == null)
+                    return ex.Message + T("（已回滚到原名）", " (rolled back to the old name)");
+                return ex.Message + string.Format(T("（回滚失败：{0}）", " (rollback failed: {0})"), rollbackErr);
+            }
+
+            // 只替换列表里这一项再按名字重排，选中项跟着走，不整表重载
+            int index = _lstDeities.Items.IndexOf(oldName);
+            if (index >= 0)
+            {
+                _lstDeities.ReplaceItem(index, newName);
+                _lstDeities.Reorder(StringComparer.CurrentCulture);
+            }
+
+            _currentDeityFile = FindDeityImage(newName);
+            _meritCacheName = null;   // 飘字缓存按名字记，改名后作废
+            _meritCacheTexts = null;
+            _offeringSlotsDeity = newName;
+            WriteLog("受供者改名: " + oldName + " -> " + newName);
+            return null;
+        }
+
+        // 改名失败后的回滚：把磁盘状态尽量恢复到旧名字。
+        // 返回 null 表示已恢复（或本来就没动过），返回错误消息表示回滚也失败了。
+        private static string TryRollbackDeityRename(string oldDir, string newDir, string oldName, string newName, bool caseOnly)
+        {
+            try
+            {
+                string temp = oldDir + ".renaming";
+
+                if (caseOnly)
+                {
+                    // 大小写改写：可能停在临时目录，也可能已经落到 newDir
+                    if (Directory.Exists(temp) && !Directory.Exists(oldDir))
+                        Directory.Move(temp, oldDir);
+                    else if (Directory.Exists(newDir) && !Directory.Exists(oldDir))
+                    {
+                        Directory.Move(newDir, temp);
+                        Directory.Move(temp, oldDir);
+                    }
+                    if (Directory.Exists(oldDir))
+                        RenameDeityInnerFiles(oldDir, newName, oldName);
+                    return null;
+                }
+
+                if (!Directory.Exists(newDir)) return null;   // 还没挪过去，无需回滚
+                RenameDeityInnerFiles(newDir, newName, oldName);
+                if (Directory.Exists(oldDir)) Directory.Delete(oldDir, true);
+                Directory.Move(newDir, oldDir);
+                return null;
+            }
+            catch (Exception ex)
+            {
+                return ex.Message;
+            }
+        }
+
+        // 文件夹内以旧名命名的文件（形象图、.meta、.wish、.offerings）改成新名
+        private static void RenameDeityInnerFiles(string dir, string oldName, string newName)
+        {
+            foreach (string file in Directory.GetFiles(dir))
+            {
+                if (!string.Equals(Path.GetFileNameWithoutExtension(file), oldName, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                string dest = Path.Combine(dir, newName + Path.GetExtension(file));
+                if (string.Equals(file, dest, StringComparison.Ordinal)) continue;
+
+                if (string.Equals(file, dest, StringComparison.OrdinalIgnoreCase))
+                {
+                    string temp = dest + ".renaming";   // 仅大小写不同：经临时文件中转
+                    if (File.Exists(temp)) File.Delete(temp);
+                    File.Move(file, temp);
+                    File.Move(temp, dest);
+                }
+                else if (!File.Exists(dest))
+                {
+                    File.Move(file, dest);
+                }
+            }
+        }
+
         private void LstDeities_SelectedIndexChanged(object sender, EventArgs e)
         {
             if (_suppressListEvents) return;
@@ -2241,26 +3141,41 @@ namespace CyberWishMachine
                     _txtWish.ForeColor = PH_COLOR;
 
                     _currentDeityFile = null;
+                    FlushOfferingSlots();
+                    _offeringSlotsDeity = null;
                     return;
                 }
 
                 string name = _lstDeities.SelectedItem.ToString();
+                FlushOfferingSlots();          // 旧受供者此刻的三台位先存下
                 _currentDeityFile = FindDeityImage(name);
 
+                // 头像依赖图片文件，名字/头衔/心愿只依赖名字，两部分必须分开处理。
+                // 图片被外部删掉或损坏时头像空着即可，但名字框一定要跟着列表变，
+                // 否则会出现「列表选中了乙、名字框还停在甲」的错位（而 CurrentDeityName() 已经返回乙）。
+                Image img = null;
                 if (_currentDeityFile != null)
                 {
-                    if (_pbDeity.Image != null) _pbDeity.Image.Dispose();
-                    _pbDeity.Image = LoadImageUnlocked(_currentDeityFile);
-                    _txtDeityName.InputText = name;
-
-                    string title = GetTitle(name);   // 只读一次盘，避免同一文件读两遍
-                    _txtDeityTitle.InputText = title;
-                    _txtDeityTitle.ForeColor = string.IsNullOrEmpty(title) ? PH_COLOR : TXT_COLOR;
-
-                    string wish = GetWish(name);
-                    _txtWish.InputText = wish;
-                    _txtWish.ForeColor = string.IsNullOrEmpty(wish) ? PH_COLOR : TXT_COLOR;
+                    try { img = LoadImageUnlocked(_currentDeityFile); } catch { }
                 }
+                if (_pbDeity.Image != null) _pbDeity.Image.Dispose();
+                _pbDeity.Image = img;
+
+                _txtDeityName.InputText = name;
+                _txtDeityName.ForeColor = TXT_COLOR;
+
+                string title = null;
+                try { title = GetTitle(name); } catch { }   // 只读一次盘，避免同一文件读两遍
+                _txtDeityTitle.InputText = title ?? "";
+                _txtDeityTitle.ForeColor = string.IsNullOrEmpty(title) ? PH_COLOR : TXT_COLOR;
+
+                string wish = null;
+                try { wish = GetWish(name); } catch { }
+                _txtWish.InputText = wish ?? "";
+                _txtWish.ForeColor = string.IsNullOrEmpty(wish) ? PH_COLOR : TXT_COLOR;
+
+                try { RestoreOfferingSlotsFor(name); } catch { }
+                _offeringSlotsDeity = name;
             }
             finally
             {
@@ -2287,13 +3202,70 @@ namespace CyberWishMachine
             if (name == null)
             {
                 if (pb.Image != null) { pb.Image.Dispose(); pb.Image = null; }
-                return;
             }
-            string file = FindImageFile(_offeringsFolder, name);
-            if (file != null)
+            else
             {
-                if (pb.Image != null) pb.Image.Dispose();
-                pb.Image = LoadImageUnlocked(file);
+                string file = FindImageFile(_offeringsFolder, name);
+                if (file != null)
+                {
+                    Image img = null;
+                    try { img = LoadImageUnlocked(file); } catch { }
+                    if (pb.Image != null) pb.Image.Dispose();
+                    pb.Image = img;
+                }
+            }
+            if (!_restoringOfferingSlots) SaveCurrentOfferingSlots();
+        }
+
+        // 把此刻三台位写进当前受供者
+        private void SaveCurrentOfferingSlots()
+        {
+            string name = CurrentDeityName();
+            if (string.IsNullOrEmpty(name)) return;
+            SaveOfferingSlotsFor(name);
+            _offeringSlotsDeity = name;
+        }
+
+        private void SaveOfferingSlotsFor(string deityName)
+        {
+            if (string.IsNullOrEmpty(deityName)) return;
+            var slots = new string[3];
+            for (int i = 0; i < 3; i++) slots[i] = _cmbOfferingSlots[i].SelectedItem as string ?? "";
+            try { SetOfferingSlots(deityName, slots); } catch { }
+        }
+
+        // 切换受供者前，把旧受供者此刻的三台位存下来
+        private void FlushOfferingSlots()
+        {
+            if (!string.IsNullOrEmpty(_offeringSlotsDeity)) SaveOfferingSlotsFor(_offeringSlotsDeity);
+        }
+
+        // 读这个受供者的记录并逐槽还原；没有记录就保持现状
+        private void RestoreOfferingSlotsFor(string deityName)
+        {
+            if (string.IsNullOrEmpty(deityName)) return;
+            string[] saved = GetOfferingSlots(deityName);
+            // 没有记录也不能沿用上一个受供者的台位：那等于把 A 的贡品带到了 B 身上。
+            // 用空数组走下面的默认逻辑（idx<0 → Math.Min(i, count-1)）重置三台位。
+            if (saved == null) saved = new string[3];
+
+            _restoringOfferingSlots = true;
+            try
+            {
+                for (int i = 0; i < 3; i++)
+                {
+                    int count = _cmbOfferingSlots[i].Items.Count;
+                    if (count == 0) continue;
+
+                    int idx = string.IsNullOrEmpty(saved[i]) ? -1 : _cmbOfferingSlots[i].Items.IndexOf(saved[i]);
+                    if (idx < 0) idx = Math.Min(i, count - 1);
+                    _cmbOfferingSlots[i].SelectedIndex = idx;
+                    OfferingCombo_SelectedIndexChanged(i);   // 索引没变时事件不触发，补一次
+                }
+            }
+            finally
+            {
+                _restoringOfferingSlots = false;
             }
         }
 
@@ -2348,6 +3320,13 @@ namespace CyberWishMachine
                 form.AcceptButton = ok;
                 form.CancelButton = cancel;
 
+                // 弹出来就把默认名字全选，直接打字即可覆盖（重命名时少一步 Ctrl+A）
+                form.Shown += (s, e) =>
+                {
+                    txt.Focus();
+                    txt.SelectAll();
+                };
+
                 return form.ShowDialog(this) == DialogResult.OK ? txt.Text.Trim() : null;
             }
         }
@@ -2366,8 +3345,18 @@ namespace CyberWishMachine
             {
                 if (dlg.ShowDialog() != DialogResult.OK) return;
 
-                string name = PromptInput(T("新建受供者", "New deity"), T("请输入受供者名称：", "Deity name:"));
-                if (string.IsNullOrEmpty(name)) return;
+                string raw = PromptInput(T("新建受供者", "New deity"), T("请输入受供者名称：", "Deity name:"));
+                if (raw == null) return;   // 用户取消
+
+                // 名字会直接当文件夹名用：非法字符换成下划线、去掉首尾空白、限制长度，
+                // 否则含 | \ 之类的名字会让 CreateDirectory / File.Copy 直接抛异常。
+                string name = CleanDeityName(raw);
+                if (string.IsNullOrEmpty(name))
+                {
+                    MessageBox.Show(T("受供者名称不能为空。", "Deity name cannot be empty."), T("提示", "Notice"),
+                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
 
                 if (FindDeityImage(name) != null)
                 {
@@ -2378,11 +3367,29 @@ namespace CyberWishMachine
 
                 // 每个受供者独占一个文件夹，内含形象图片、头衔与上贡弹出文字
                 string dir = DeityFolder(_deitiesFolder, name);
-                Directory.CreateDirectory(dir);
-                string ext = Path.GetExtension(dlg.FileName);
-                File.Copy(dlg.FileName, Path.Combine(dir, name + ext));
-                SetTitle(name, "");
-                WriteDefaultResponseTexts(dir);
+                bool madeDir = false;
+                try
+                {
+                    // 目录已存在但没有图（上次失败的残留）时照样往里写，成功后自然恢复正常
+                    if (!Directory.Exists(dir))
+                    {
+                        Directory.CreateDirectory(dir);
+                        madeDir = true;
+                    }
+                    string ext = Path.GetExtension(dlg.FileName);
+                    File.Copy(dlg.FileName, Path.Combine(dir, name + ext), false);
+                    SetTitle(name, "");
+                    WriteDefaultResponseTexts(dir);
+                }
+                catch (Exception ex)
+                {
+                    // 失败就清掉刚建的半成品文件夹，别留下列表里看不见、下次又挡住同名的空目录
+                    if (madeDir) { try { Directory.Delete(dir, true); } catch { } }
+                    WriteLog("新建受供者失败: " + name + " | " + ex.Message);
+                    MessageBox.Show(string.Format(T("新建受供者失败：{0}", "Failed to create deity: {0}"), ex.Message),
+                        T("错误", "Error"), MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return;
+                }
 
                 LoadDeities();
                 int idx = _lstDeities.Items.IndexOf(name);
@@ -2400,8 +3407,17 @@ namespace CyberWishMachine
             {
                 if (dlg.ShowDialog() != DialogResult.OK) return;
 
-                string name = PromptInput(T("新建贡品", "New offering"), T("请输入贡品名称：", "Offering name:"));
-                if (string.IsNullOrEmpty(name)) return;
+                string raw = PromptInput(T("新建贡品", "New offering"), T("请输入贡品名称：", "Offering name:"));
+                if (raw == null) return;   // 用户取消
+
+                // 贡品名同样直接当图片文件名，必须先清洗非法字符
+                string name = CleanDeityName(raw);
+                if (string.IsNullOrEmpty(name))
+                {
+                    MessageBox.Show(T("贡品名称不能为空。", "Offering name cannot be empty."), T("提示", "Notice"),
+                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
 
                 if (FindImageFile(_offeringsFolder, name) != null)
                 {
@@ -2412,7 +3428,19 @@ namespace CyberWishMachine
 
                 string ext = Path.GetExtension(dlg.FileName);
                 string dest = Path.Combine(_offeringsFolder, name + ext);
-                File.Copy(dlg.FileName, dest);
+                try
+                {
+                    Directory.CreateDirectory(_offeringsFolder);
+                    File.Copy(dlg.FileName, dest, false);
+                }
+                catch (Exception ex)
+                {
+                    try { File.Delete(dest); } catch { }
+                    WriteLog("新建贡品失败: " + name + " | " + ex.Message);
+                    MessageBox.Show(string.Format(T("新建贡品失败：{0}", "Failed to create offering: {0}"), ex.Message),
+                        T("错误", "Error"), MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return;
+                }
 
                 LoadOfferings();
                 RefreshOfferingCombos();
@@ -2429,7 +3457,15 @@ namespace CyberWishMachine
 
             string name = _lstDeities.SelectedItem.ToString();
             string file = FindDeityImage(name);
-            if (file == null) return;
+            if (file == null)
+            {
+                // 形象图被外部删掉了，列表里却还显示着它：此时点删除毫无反应会让人以为按钮坏了。
+                MessageBox.Show(string.Format(T("受供者「{0}」的形象图片已丢失，正在重新加载列表。\n（同名文件夹里的其它文件不受影响，可重新拖入图片恢复。）",
+                        "The image for deity \"{0}\" is missing. Reloading the list.\n(Other files in its folder are untouched; drag an image in to restore it.)"), name),
+                    T("提示", "Notice"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                LoadDeities();
+                return;
+            }
 
             var result = MessageBox.Show(string.Format(T("确定删除受供者「{0}」？\n其专属文件夹（含形象、头衔、弹出文字）将被删除。",
                     "Delete deity \"{0}\"?\nIts folder (image, title and popping texts) will be removed."), name),
@@ -2439,6 +3475,7 @@ namespace CyberWishMachine
             try
             {
                 // 该受供者的专属文件夹整体删除（含形象、头衔与其上贡弹出文字）
+                _offeringSlotsDeity = null;   // 这个受供者已经没了，别让随后的 Flush 把槽位写回它名下
                 string dir = DeityFolder(_deitiesFolder, name);
                 if (Directory.Exists(dir)) Directory.Delete(dir, true);
 
@@ -2458,7 +3495,16 @@ namespace CyberWishMachine
 
             string name = _lstOfferings.SelectedItem.ToString();
             string file = FindImageFile(_offeringsFolder, name);
-            if (file == null) return;
+            if (file == null)
+            {
+                // 图片被外部删掉了：列表还显示着它，点删除没反应会显得按钮失效
+                MessageBox.Show(string.Format(T("贡品「{0}」的图片文件已丢失，正在重新加载列表。",
+                        "The image for offering \"{0}\" is missing. Reloading the list."), name),
+                    T("提示", "Notice"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                LoadOfferings();
+                RefreshOfferingCombos();
+                return;
+            }
 
             var result = MessageBox.Show(string.Format(T("确定删除贡品「{0}」？\n图片文件将被删除。",
                     "Delete offering \"{0}\"?\nThe image file will be removed."), name),
@@ -2477,6 +3523,74 @@ namespace CyberWishMachine
                 MessageBox.Show(string.Format(T("删除失败：{0}", "Delete failed: {0}"), ex.Message), T("错误", "Error"),
                     MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
+        }
+
+        // ================================================================
+        //  Rename - 右键受供者列表重命名受供者
+        // ================================================================
+
+        private ContextMenuStrip _menuDeities;
+
+        private void BuildDeityListMenu()
+        {
+            // 菜单只建一次，事件也只挂一次
+            if (_menuDeities == null)
+            {
+                _menuDeities = new ContextMenuStrip();
+                var rename = new ToolStripMenuItem();
+                rename.Click += (s, a) => RenameSelectedDeity();
+                _menuDeities.Items.Add(rename);
+                _lstDeities.ContextMenuStrip = _menuDeities;
+
+                // 右键先选中光标下的项，跟贡品库一致
+                _lstDeities.MouseDown += (s, e) =>
+                {
+                    if (e.Button == MouseButtons.Right) _lstDeities.SelectItemAt(e.Y);
+                };
+
+                // 没有选中项时（空列表）重命名没有意义，置灰
+                _menuDeities.Opening += (s, e) =>
+                {
+                    _menuDeities.Items[0].Enabled = _lstDeities.SelectedItem != null;
+                };
+            }
+            _menuDeities.Items[0].Text = T("重命名", "Rename");
+        }
+
+        private void RenameSelectedDeity()
+        {
+            if (_lstDeities.SelectedItem == null) return;
+
+            string oldName = _lstDeities.SelectedItem.ToString();
+            if (FindDeityImage(oldName) == null) return;
+
+            string input = PromptInput(T("重命名受供者", "Rename deity"),
+                string.Format(T("请输入「{0}」的新名称：", "New name for \"{0}\":"), oldName), oldName);
+            if (string.IsNullOrEmpty(input)) return;
+
+            string newName = CleanDeityName(input);
+            if (string.IsNullOrEmpty(newName) || string.Equals(newName, oldName, StringComparison.Ordinal)) return;
+
+            // 只有大小写不同也算改名（Windows 目录本来不分大小写），其余重名直接拒绝
+            if (!string.Equals(newName, oldName, StringComparison.OrdinalIgnoreCase)
+                && GetDeityNames().Any(n => string.Equals(n, newName, StringComparison.OrdinalIgnoreCase)))
+            {
+                MessageBox.Show(string.Format(T("已存在名为「{0}」的受供者！", "A deity named \"{0}\" already exists!"), newName),
+                    T("提示", "Notice"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            string err = ApplyDeityRename(oldName, newName);
+            if (err != null)
+            {
+                WriteLog("受供者改名失败: " + oldName + " -> " + newName + " | " + err);
+                MessageBox.Show(string.Format(T("改名失败：{0}", "Rename failed: {0}"), err),
+                    T("错误", "Error"), MessageBoxButtons.OK, MessageBoxIcon.Error);
+                _txtDeityName.InputText = CurrentDeityName() ?? oldName;
+                return;
+            }
+
+            _txtDeityName.InputText = newName;   // 中间名字框同步
         }
 
         // ================================================================
@@ -2518,14 +3632,7 @@ namespace CyberWishMachine
                 string.Format(T("请输入「{0}」的新名称：", "New name for \"{0}\":"), oldName), oldName);
             if (string.IsNullOrEmpty(newName) || newName == oldName) return;
 
-            string newFile = Path.Combine(_offeringsFolder, newName + Path.GetExtension(oldFile));
-            if (File.Exists(newFile))
-            {
-                MessageBox.Show(string.Format(T("已存在名为「{0}」的贡品！", "An offering named \"{0}\" already exists!"), newName), T("提示", "Notice"),
-                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
-            }
-
+            // 查重与非法字符处理统一交给 ApplyOfferingRename（它会按所有图片扩展名查找）
             string err = ApplyOfferingRename(oldName, newName);
             if (err != null)
             {
@@ -2537,11 +3644,25 @@ namespace CyberWishMachine
         // 改名后刷新列表与槽位下拉框，尽量保持各槽位原先选中的贡品；返回 null 表示成功
         internal string ApplyOfferingRename(string oldName, string newName)
         {
+            if (string.IsNullOrEmpty(oldName) || string.IsNullOrEmpty(newName))
+                return T("贡品名称不能为空", "Offering name cannot be empty");
+
+            // 改出来的名字同样要能当文件名
+            newName = CleanDeityName(newName);
+            if (string.IsNullOrEmpty(newName)) return T("贡品名称不合法", "Invalid offering name");
+            if (string.Equals(newName, oldName, StringComparison.Ordinal)) return null;
+
             string oldFile = FindImageFile(_offeringsFolder, oldName);
             if (oldFile == null) return T("找不到原贡品文件", "Original offering file not found");
 
+            // 关键：按「名字」查重，而不是按「新名 + 原扩展名」查。
+            // 贡品甲.png 已存在时，把 贡品乙.jpg 改名成「贡品甲」也必须拒绝，
+            // 否则列表里会出现两个同名贡品，之后按名字找文件会永远只命中 .png 那一个。
+            string existing = FindImageFile(_offeringsFolder, newName);
+            if (existing != null && !string.Equals(existing, oldFile, StringComparison.OrdinalIgnoreCase))
+                return T("已存在同名贡品", "An offering with that name already exists");
+
             string newFile = Path.Combine(_offeringsFolder, newName + Path.GetExtension(oldFile));
-            if (File.Exists(newFile)) return T("已存在同名贡品", "An offering with that name already exists");
 
             // 记录各槽位当前选中的贡品，重命名后尽量保持
             var slotNames = new string[3];
@@ -2551,15 +3672,25 @@ namespace CyberWishMachine
             for (int i = 0; i < 3; i++)
                 if (slotNames[i] == oldName) { slotNames[i] = newName; wasUsed = true; }
 
-            // 同目录改名优先用 Move，失败再退回 Copy+Delete（兼容跨卷等情形）
+            // 同目录改名优先用 Move，失败再退回 Copy+Delete（兼容跨卷等情形）。
+            // 两条路都失败时也必须保住原文件，并清掉可能已写出的半截新文件；
+            // 以前这里的 Copy/Delete 在 catch 里再抛异常会直接逃逸到消息循环。
             try
             {
                 File.Move(oldFile, newFile);
             }
             catch
             {
-                File.Copy(oldFile, newFile);
-                File.Delete(oldFile);
+                try
+                {
+                    File.Copy(oldFile, newFile);
+                    File.Delete(oldFile);
+                }
+                catch (Exception ex)
+                {
+                    try { if (File.Exists(newFile)) File.Delete(newFile); } catch { }
+                    return string.Format(T("改名失败：{0}", "Rename failed: {0}"), ex.Message);
+                }
             }
 
             _currentOfferingFile = null;
@@ -2801,9 +3932,13 @@ namespace CyberWishMachine
             }
             else
             {
+                // 这一层用完了要真正关掉并释放：只 Hide 会让窗口和 512x512 表面一直挂着，
+                // 每轮上贡泄漏一个窗口（句柄和托管+非托管内存都涨）。
                 ov.HideLayer();
                 ov.Clear();
                 _activeOverlays.Clear();
+                try { ov.Close(); } catch { }
+                try { if (!ov.IsDisposed) ov.Dispose(); } catch { }
                 if (_animTimer != null) { _animTimer.Stop(); _animTimer.Dispose(); _animTimer = null; }
             }
         }
@@ -2854,8 +3989,13 @@ namespace CyberWishMachine
                     else if (string.Equals(key, "hotkey", StringComparison.OrdinalIgnoreCase))
                     {
                         int v;
-                        if (int.TryParse(val, out v) && v != 0)
-                            _autoIncenseHotkey = (Keys)v;
+                        if (int.TryParse(val, out v))
+                        {
+                            // 旧版本可能把字母/数字存成了快捷键，那种键会吞掉输入框的按键，
+                            // 读回来时校验一遍，不合法就保持默认 F10。
+                            Keys saved = (Keys)v;
+                            if (IsValidHotkey(saved)) _autoIncenseHotkey = saved;
+                        }
                     }
                     else if (string.Equals(key, "background", StringComparison.OrdinalIgnoreCase))
                     {
@@ -2893,12 +4033,33 @@ namespace CyberWishMachine
         // 让快捷键不受「当前焦点在哪个控件」与 WinForms 的 F10 菜单激活逻辑影响
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
-            if (keyData != Keys.None && keyData == _autoIncenseHotkey)
+            // 只有仍然是合法功能键时才拦截：旧版设置文件里可能存着字母/数字，
+            // 那种键必须留给输入框，否则整个界面的打字都会被吞掉。
+            if (IsValidHotkey(_autoIncenseHotkey) && keyData != Keys.None && keyData == _autoIncenseHotkey)
             {
                 ToggleAutoIncense();
                 return true;
             }
             return base.ProcessCmdKey(ref msg, keyData);
+        }
+
+        // 适合当全局快捷键的只有不产生文字输入的功能键。
+        // 字母/数字会把输入框里的按键吃掉，Esc/Enter/Tab 会让对话框失效，
+        // 方向键/Home/End 会破坏光标移动，所以一律不接受。
+        private static bool IsValidHotkey(Keys key)
+        {
+            if (key == Keys.None) return false;
+            Keys code = key & Keys.KeyCode;
+            if (code >= Keys.F1 && code <= Keys.F24) return true;
+            switch (code)
+            {
+                case Keys.Pause:
+                case Keys.Scroll:
+                case Keys.PrintScreen:
+                case Keys.Insert:
+                    return true;
+            }
+            return false;
         }
 
         // 捕获「按一个键」：用于自定义快捷键
@@ -2938,6 +4099,17 @@ namespace CyberWishMachine
                         ke.KeyCode == Keys.Menu || ke.KeyCode == Keys.None)
                         return;
 
+                    // 字母/数字/Esc/Enter 这些键必须留给输入框，
+                    // 否则设成快捷键后整个界面都打不出字、对话框也关不掉
+                    if (!IsValidHotkey(ke.KeyCode))
+                    {
+                        lbl.Text = T("这个键会占用打字输入，请改用 F1-F24 之类的功能键\r\n当前：",
+                            "That key would block typing; use F1-F24\r\nCurrent: ") + DescribeKey(captured);
+                        ke.Handled = true;
+                        ke.SuppressKeyPress = true;
+                        return;
+                    }
+
                     captured = ke.KeyCode;
                     hasCaptured = true;
                     lbl.Text = T("请按下一个按键作为「自动上贡」开关\r\n当前：",
@@ -2964,7 +4136,7 @@ namespace CyberWishMachine
         private void PromptAndSetHotkey()
         {
             Keys k = PromptHotkey(_autoIncenseHotkey);
-            if (k == Keys.None || k == _autoIncenseHotkey) return;
+            if (!IsValidHotkey(k) || k == _autoIncenseHotkey) return;
             _autoIncenseHotkey = k;
             SaveSettings();
         }
@@ -3605,6 +4777,24 @@ namespace CyberWishMachine
             Invalidate();
         }
 
+        // 只替换某一项的文本（如受供者改名），不重排、不重载，选中项不会跳走
+        internal void ReplaceItem(int index, string item)
+        {
+            if (index < 0 || index >= _items.Count) return;
+            _items[index] = item ?? "";
+            Invalidate();
+        }
+
+        // 按名字重排（改名后列表顺序才不会乱），选中项跟着原来的名字走
+        internal void Reorder(IComparer<string> comparer)
+        {
+            string selected = SelectedItem as string;
+            _items.Sort(comparer);
+            _selectedIndex = selected == null ? -1 : _items.IndexOf(selected);
+            EnsureVisible();
+            Invalidate();
+        }
+
         public void Clear()
         {
             _items.Clear();
@@ -3614,6 +4804,21 @@ namespace CyberWishMachine
         }
 
         private int VisibleCount { get { return Math.Max(1, (Height - statusH) / ItemHeight); } }
+
+        // 把滚动位置夹回合法范围：窗口放大后可见条数变多，原来的 _scroll 可能越过末尾，
+        // 导致更新后第一项都是空白。以前只有滚轮/选中时才会夹取。
+        private void ClampScroll()
+        {
+            int visible = VisibleCount;
+            _scroll = Math.Max(0, Math.Min(_scroll, Math.Max(0, _items.Count - visible)));
+        }
+
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            ClampScroll();
+            Invalidate();
+        }
 
         private void EnsureVisible()
         {
@@ -3625,12 +4830,14 @@ namespace CyberWishMachine
             int visible = VisibleCount;
             if (_selectedIndex < _scroll) _scroll = _selectedIndex;
             else if (_selectedIndex >= _scroll + visible) _scroll = _selectedIndex - visible + 1;
-            _scroll = Math.Max(0, Math.Min(_scroll, Math.Max(0, _items.Count - visible)));
+            ClampScroll();
         }
 
         private int IndexAt(int y)
         {
-            if (y < 0) return -1;
+            // 底部 statusH 那一条是「1-12/40」状态条，不属于任何条目。
+            // 原来只判 y<0，点在状态条上会被算成最后一条可见项，凭空选中/切换受供者。
+            if (y < 0 || y >= Height - statusH) return -1;
             int i = _scroll + y / ItemHeight;
             return (i >= 0 && i < _items.Count) ? i : -1;
         }
@@ -3643,12 +4850,23 @@ namespace CyberWishMachine
         }
         protected override void OnMouseDown(MouseEventArgs e)
         {
+            // 先按点击位置算出目标条目：下面的 Focus() 会让名字输入框失焦并提交，
+            // 提交里的 ReplaceItem+Reorder 会重排列表，之后再 IndexAt 就可能选中隔壁那个。
+            int hit = IndexAt(e.Y);
+            string hitName = hit >= 0 ? _items[hit] : null;
+
             base.OnMouseDown(e);
             Focus();
             if (e.Button != MouseButtons.Left) return;
-            int i = IndexAt(e.Y);
-            if (i >= 0) { SelectedIndex = i; _dragging = false; }
-            else { _dragging = true; _dragStartY = e.Y; _dragStartScroll = _scroll; }   // 空白处按住可拖动
+
+            if (hitName != null)
+            {
+                int again = _items.IndexOf(hitName);
+                if (again >= 0) { SelectedIndex = again; _dragging = false; return; }
+            }
+            _dragging = true;   // 空白处按住可拖动
+            _dragStartY = e.Y;
+            _dragStartScroll = _scroll;
         }
 
         protected override void OnMouseMove(MouseEventArgs e)
@@ -3772,6 +4990,7 @@ namespace CyberWishMachine
             var g = e.Graphics;
             g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAlias;
 
+            ClampScroll();   // 尺寸/条目数变化后保证从合法位置开始画
             int visible = VisibleCount;
             int last = Math.Min(_items.Count, _scroll + visible);
 
@@ -3999,8 +5218,12 @@ namespace CyberWishMachine
         private string _inputText = "";
         private string _placeholder = "";
         private bool _isEditing;
+        private string _editStartText = "";   // 本次编辑开始前的文本，ESC 用它取消输入
         private int _caret;          // 光标位置（字符索引）
         private int _selStart = -1;  // 全选等选区起点，-1 表示无选区
+        private readonly List<string> _undoStack = new List<string>();   // 编辑期间的撤销历史
+        private bool _dragSelecting;   // 鼠标按住拖动选字
+        private const int UndoLimit = 50;
 
         // 绘制资源复用：正文只有「占位灰」与「正文黑」两种色，对齐方式也只有三种
         private static readonly SolidBrush PlaceholderBrush = new SolidBrush(Color.FromArgb(160, 160, 160));
@@ -4043,6 +5266,16 @@ namespace CyberWishMachine
             if (handler != null) handler(this, EventArgs.Empty);
         }
 
+        // 用户「提交」了文本（回车或离开输入框）时通知外部。
+        // 用于改名这类要按整体生效的操作，而不是每敲一个字就动一次磁盘。
+        public event EventHandler InputCommitted;
+
+        private void NotifyInputCommitted()
+        {
+            EventHandler handler = InputCommitted;
+            if (handler != null) handler(this, EventArgs.Empty);
+        }
+
         public string InputText
         {
             get { return _inputText; }
@@ -4052,6 +5285,9 @@ namespace CyberWishMachine
                 if (string.Equals(_inputText, next, StringComparison.Ordinal)) return;   // 内容没变就不打扰调用方
                 _inputText = next;
                 if (_caret > _inputText.Length) _caret = _inputText.Length;
+                if (_caret < 0) _caret = 0;
+                // 文本被程序改写后旧选区可能已经越界，留着会让下次打字/删除/复制抛 ArgumentOutOfRangeException
+                if (_selStart > _inputText.Length) _selStart = -1;
                 NotifyInputTextChanged();
             }
         }
@@ -4064,25 +5300,60 @@ namespace CyberWishMachine
 
         public HorizontalAlignment TextAlign { get; set; }
 
-        private bool HasSelection { get { return _selStart >= 0 && _selStart != _caret; } }
+        // 选区两端都必须落在当前文本范围内；否则复制/删除会越界把程序打崩
+        private bool HasSelection
+        {
+            get
+            {
+                return _selStart >= 0 && _selStart <= _inputText.Length
+                    && _caret >= 0 && _caret <= _inputText.Length
+                    && _selStart != _caret;
+            }
+        }
+
+        // 取当前选区；越界时当作没有选区并清掉旧下标
+        private bool TryGetSelection(out int start, out int length)
+        {
+            start = 0;
+            length = 0;
+            if (!HasSelection) return false;
+            start = Math.Min(_selStart, _caret);
+            length = Math.Abs(_caret - _selStart);
+            if (length <= 0 || start + length > _inputText.Length)
+            {
+                _selStart = -1;
+                return false;
+            }
+            return true;
+        }
 
         private void DeleteSelection()
         {
-            if (!HasSelection) return;
-            int a = Math.Min(_selStart, _caret);
-            int b = Math.Max(_selStart, _caret);
-            _inputText = _inputText.Remove(a, b - a);
+            int a, n;
+            if (!TryGetSelection(out a, out n)) return;
+            PushUndo();
+            _inputText = _inputText.Remove(a, n);
             _caret = a;
             _selStart = -1;
             NotifyInputTextChanged();
+        }
+
+        private void PushUndo()
+        {
+            if (_undoStack.Count > 0 && string.Equals(_undoStack[_undoStack.Count - 1], _inputText, StringComparison.Ordinal))
+                return;
+            _undoStack.Add(_inputText);
+            if (_undoStack.Count > UndoLimit) _undoStack.RemoveAt(0);
         }
 
         // 开始编辑：光标置于末尾；若原本为空则显示占位文字（此处不再绘制占位）
         private void BeginEditing()
         {
             _isEditing = true;
+            _editStartText = _inputText;
             _selStart = -1;
             _caret = _inputText.Length;
+            _undoStack.Clear();   // 撤销只在本次编辑内有效
             Invalidate();
         }
 
@@ -4094,12 +5365,58 @@ namespace CyberWishMachine
             Invalidate();
         }
 
+        // 按横坐标找最近的字符位置（把点击位置换算成光标索引）
+        private int IndexAtPoint(int x)
+        {
+            if (string.IsNullOrEmpty(_inputText)) return 0;
+            using (var g = CreateGraphics())
+            {
+                float left = 0;
+                float full = g.MeasureString(_inputText, Font).Width;
+                if (TextAlign == HorizontalAlignment.Center) left = (Width - full) / 2f;
+                else if (TextAlign == HorizontalAlignment.Right) left = Width - full;
+
+                int best = 0;
+                float bestDist = float.MaxValue;
+                for (int i = 0; i <= _inputText.Length; i++)
+                {
+                    float w = g.MeasureString(_inputText.Substring(0, i), Font).Width;
+                    float dist = Math.Abs(left + w - x);
+                    if (dist < bestDist) { bestDist = dist; best = i; }
+                }
+                return best;
+            }
+        }
+
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
             if (!Enabled) return;
             Focus();
             if (!_isEditing) BeginEditing();
+
+            // 点在文字上就把光标挪过去，并开始一次可拖动的选区
+            if (e.Button == MouseButtons.Left)
+            {
+                _caret = IndexAtPoint(e.X);
+                _selStart = _caret;
+                _dragSelecting = true;
+                Invalidate();
+            }
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            if (!_dragSelecting || (e.Button & MouseButtons.Left) == 0) return;
+            _caret = IndexAtPoint(e.X);
+            Invalidate();
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            _dragSelecting = false;
         }
 
         protected override void OnGotFocus(EventArgs e)
@@ -4111,7 +5428,9 @@ namespace CyberWishMachine
         protected override void OnLostFocus(EventArgs e)
         {
             base.OnLostFocus(e);
+            if (!_isEditing) return;
             CommitEditing();
+            if (!IsDisposed && !Disposing) NotifyInputCommitted();
         }
 
         private bool IsHandledKey(Keys k)
@@ -4133,7 +5452,11 @@ namespace CyberWishMachine
         protected override bool IsInputKey(Keys keyData)
         {
             if (IsHandledKey(keyData & Keys.KeyCode)) return true;
-            if ((keyData & Keys.KeyCode) == Keys.A && (keyData & Keys.Control) == Keys.Control) return true;
+            if ((keyData & Keys.Control) == Keys.Control)
+            {
+                Keys k = keyData & Keys.KeyCode;
+                if (k == Keys.A || k == Keys.C || k == Keys.X || k == Keys.Z) return true;
+            }
             return base.IsInputKey(keyData);
         }
 
@@ -4142,7 +5465,8 @@ namespace CyberWishMachine
             base.OnKeyPress(e);
             if (!_isEditing || char.IsControl(e.KeyChar)) return;
 
-            DeleteSelection();
+            if (HasSelection) DeleteSelection();
+            else PushUndo();   // 撤销一步回到敲这个字之前
             if (_caret > _inputText.Length) _caret = _inputText.Length;
             _inputText = _inputText.Insert(_caret, e.KeyChar.ToString());
             _caret++;
@@ -4157,6 +5481,40 @@ namespace CyberWishMachine
 
             // 全选
             if (e.KeyCode == Keys.A && e.Control) { _selStart = 0; _caret = _inputText.Length; e.Handled = true; Invalidate(); return; }
+
+            // 复制 / 剪切 / 撤销
+            if (e.Control)
+            {
+                int selStart, selLen;
+                string selected = TryGetSelection(out selStart, out selLen) ? _inputText.Substring(selStart, selLen) : null;
+                if (e.KeyCode == Keys.C && selected != null)
+                {
+                    try { Clipboard.SetText(selected); } catch { }
+                    e.Handled = true;
+                    return;
+                }
+                if (e.KeyCode == Keys.X && selected != null)
+                {
+                    try { Clipboard.SetText(selected); } catch { }
+                    DeleteSelection();
+                    e.Handled = true;
+                    Invalidate();
+                    return;
+                }
+                if (e.KeyCode == Keys.Z)
+                {
+                    if (_undoStack.Count > 0)
+                    {
+                        _inputText = _undoStack[_undoStack.Count - 1];
+                        _undoStack.RemoveAt(_undoStack.Count - 1);
+                        _selStart = -1;
+                        _caret = _inputText.Length;
+                        NotifyInputTextChanged();
+                    }
+                    e.Handled = true;
+                    return;
+                }
+            }
 
             switch (e.KeyCode)
             {
@@ -4178,6 +5536,7 @@ namespace CyberWishMachine
                     if (HasSelection) DeleteSelection();
                     else if (_caret > 0)
                     {
+                        PushUndo();
                         _inputText = _inputText.Remove(_caret - 1, 1);
                         _caret--;
                     }
@@ -4186,17 +5545,25 @@ namespace CyberWishMachine
                     break;
                 case Keys.Delete:
                     if (HasSelection) DeleteSelection();
-                    else if (_caret < _inputText.Length) _inputText = _inputText.Remove(_caret, 1);
+                    else if (_caret < _inputText.Length) { PushUndo(); _inputText = _inputText.Remove(_caret, 1); }
                     e.Handled = true;
                     NotifyInputTextChanged();
                     break;
                 case Keys.Enter:
                     CommitEditing();
+                    NotifyInputCommitted();
                     var f = FindForm();
                     if (f != null) f.Select();
                     e.Handled = true;
                     break;
                 case Keys.Escape:
+                    // ESC 是取消：退回本次编辑前的内容，别留一个「显示改了但没生效」的名字
+                    if (!string.Equals(_inputText, _editStartText, StringComparison.Ordinal))
+                    {
+                        _inputText = _editStartText;
+                        _caret = _inputText.Length;
+                        NotifyInputTextChanged();
+                    }
                     CommitEditing();
                     e.Handled = true;
                     break;
@@ -4209,7 +5576,8 @@ namespace CyberWishMachine
                             string pasted = Clipboard.GetText();
                             if (!string.IsNullOrEmpty(pasted))
                             {
-                                DeleteSelection();
+                                if (HasSelection) DeleteSelection();
+                                else PushUndo();
                                 _inputText = _inputText.Insert(
                                     Math.Min(_caret, _inputText.Length), pasted.Replace("\r", "").Replace("\n", ""));
                                 _caret += pasted.Replace("\r", "").Replace("\n", "").Length;
@@ -4246,21 +5614,44 @@ namespace CyberWishMachine
             StringFormat sf = TextAlign == HorizontalAlignment.Left ? NearFormat
                             : TextAlign == HorizontalAlignment.Right ? FarFormat
                             : CenterFormat;
+
+            // 编辑中文本可能比框宽：让内容跟着光标横向滚动，
+            // 否则超出的部分会被 DrawString 裁掉，正在输入的字看不见。
+            int offset = 0;
+            if (_isEditing && TextAlign == HorizontalAlignment.Left)
+            {
+                float full = g.MeasureString(_inputText, Font).Width;
+                if (full > Width)
+                {
+                    float head = g.MeasureString(_inputText.Substring(0, Math.Max(0, Math.Min(_caret, _inputText.Length))), Font).Width;
+                    int max = (int)Math.Max(0, full - Width + 6);
+                    offset = (int)Math.Max(0, Math.Min(max, head - (Width - 6)));
+                }
+            }
+
+            System.Drawing.Region oldClip = g.Clip;
+            g.SetClip(ClientRectangle, System.Drawing.Drawing2D.CombineMode.Replace);
+            if (offset > 0) g.TranslateTransform(-offset, 0);
             g.DrawString(display, Font, placeholder ? PlaceholderBrush : InputTextBrush, ClientRectangle, sf);
 
             // 编辑中绘制光标
             if (_isEditing && Focused)
             {
-                string head = _inputText.Substring(0, Math.Min(_caret, _inputText.Length));
+                string head = _inputText.Substring(0, Math.Max(0, Math.Min(_caret, _inputText.Length)));
                 float headWidth = g.MeasureString(head, Font).Width;
                 float fullWidth = g.MeasureString(_inputText, Font).Width;
                 float left;
-                if (TextAlign == HorizontalAlignment.Left) left = 2;
+                if (TextAlign == HorizontalAlignment.Left) left = 0;
                 else if (TextAlign == HorizontalAlignment.Right) left = Width - fullWidth - 2;
                 else left = (Width - fullWidth) / 2f;
                 left += headWidth;
-                g.DrawLine(CaretPen, left, 4, left, Height - 4);
+                if (left >= 0 && left <= Width)
+                    g.DrawLine(CaretPen, left, 4, left, Height - 4);
             }
+
+            if (offset > 0) g.TranslateTransform(offset, 0);
+            g.Clip = oldClip;
+            oldClip.Dispose();
         }
     }
     }

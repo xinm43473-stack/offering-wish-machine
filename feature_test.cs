@@ -46,6 +46,14 @@ static class FeatureTest
         return Math.Abs(a.R - b.R) < 40 && Math.Abs(a.G - b.G) < 40 && Math.Abs(a.B - b.B) < 40;
     }
 
+    static bool SetSlot(System.Windows.Forms.ComboBox[] combos, int slot, string name)
+    {
+        int idx = combos[slot].Items.IndexOf(name);
+        if (idx < 0) return false;
+        combos[slot].SelectedIndex = idx;
+        return true;
+    }
+
     static object Get(Form1 f, string field)
     {
         return typeof(Form1).GetField(field, BindingFlags.NonPublic | BindingFlags.Instance).GetValue(f);
@@ -614,13 +622,17 @@ static class FeatureTest
             Check("同名时保留原默认飘字",
                 File.ReadAllText(Path.Combine(imgDir, "1.txt")) == "这次一定过", "");
 
-            // 右键头像的菜单：一项，且当前有选中受供者时可用
+            // 右键头像的菜单：编辑飘字 + 打开文件夹，且当前有选中受供者时可用
             var deityMenu = (System.Windows.Forms.ContextMenuStrip)Call(form, "BuildDeityMenu");
-            Check("右键头像只有一项菜单", deityMenu.Items.Count == 1, "count=" + deityMenu.Items.Count);
-            bool textOk = deityMenu.Items.Count == 1
+            Check("右键头像有两项菜单", deityMenu.Items.Count == 2, "count=" + deityMenu.Items.Count);
+            bool textOk = deityMenu.Items.Count == 2
                 && deityMenu.Items[0].Text.IndexOf("飘字", StringComparison.Ordinal) >= 0;
-            Check("菜单项是编辑飘字", textOk, deityMenu.Items.Count == 1 ? deityMenu.Items[0].Text : "");
-            Check("有选中受供者时菜单可用", deityMenu.Items.Count == 1 && deityMenu.Items[0].Enabled, "");
+            Check("第一项是编辑飘字", textOk, deityMenu.Items.Count == 2 ? deityMenu.Items[0].Text : "");
+            bool folderOk = deityMenu.Items.Count == 2
+                && deityMenu.Items[1].Text.IndexOf("文件夹", StringComparison.Ordinal) >= 0;
+            Check("第二项是打开文件夹", folderOk, deityMenu.Items.Count == 2 ? deityMenu.Items[1].Text : "");
+            Check("有选中受供者时菜单可用",
+                deityMenu.Items.Count == 2 && deityMenu.Items[0].Enabled && deityMenu.Items[1].Enabled, "");
 
             // 空白名快捷方式：名字整串是不可见字符（UWP/封装工具生成的 .lnk 很常见），
             // Trim 后为空，WScript 的 TargetPath 也是空，要靠 shell 的
@@ -761,6 +773,264 @@ static class FeatureTest
             }
             Check("拖入文件夹生成 256x256 形象", createdPreview == 1 && previewOk,
                 "created=" + createdPreview + " png=" + File.Exists(previewPng));
+        }
+
+        Console.WriteLine();
+        Console.WriteLine("--- 受供者改名 ---");
+        {
+            string deitiesRoot = Path.Combine(appDir, "Assets", "Deities");
+            object deityList = Get(form, "_lstDeities");
+            IList deityItems = (IList)deityList.GetType().GetProperty("Items").GetValue(deityList, null);
+
+            string renameSrc = Path.Combine(appDir, "_rename_src.png");
+            using (var bmp = new System.Drawing.Bitmap(64, 64))
+            using (var g = System.Drawing.Graphics.FromImage(bmp))
+            {
+                g.Clear(System.Drawing.Color.DarkOrange);
+                bmp.Save(renameSrc, System.Drawing.Imaging.ImageFormat.Png);
+            }
+
+            int madeRename = (int)Call(form, "ImportDeitiesFromPaths", new object[] { new string[] { renameSrc } });
+            Check("改名测试用的受供者已生成",
+                madeRename == 1 && Directory.Exists(Path.Combine(deitiesRoot, "_rename_src")), "made=" + madeRename);
+
+            Call(form, "SetTitle", new object[] { "_rename_src", "旧头衔" });
+
+            string renameErr = (string)Call(form, "ApplyDeityRename", new object[] { "_rename_src", "_renamed_src" });
+            string renamedDir = Path.Combine(deitiesRoot, "_renamed_src");
+            Check("受供者改名成功",
+                renameErr == null && Directory.Exists(renamedDir) && !Directory.Exists(Path.Combine(deitiesRoot, "_rename_src")),
+                "err=" + (renameErr ?? "null"));
+            Check("改名后形象图跟着改名",
+                File.Exists(Path.Combine(renamedDir, "_renamed_src.png"))
+                && !File.Exists(Path.Combine(renamedDir, "_rename_src.png")), "");
+            Check("改名后头衔文件跟着改名且内容不变",
+                File.Exists(Path.Combine(renamedDir, "_renamed_src.meta"))
+                && File.ReadAllText(Path.Combine(renamedDir, "_renamed_src.meta")) == "旧头衔", "");
+            Check("改名后左边列表同步",
+                deityItems.Contains("_renamed_src") && !deityItems.Contains("_rename_src"), "");
+
+            // 名字框回车/失焦改名：用户实际走的就是这条路
+            object nameBox = Get(form, "_txtDeityName");
+            PropertyInfo inputProp = nameBox.GetType().GetProperty("InputText");
+            inputProp.SetValue(nameBox, "_renamed_ui", null);
+            Call(form, "TxtDeityName_InputCommitted", new object[] { null, EventArgs.Empty });
+            string uiDir = Path.Combine(deitiesRoot, "_renamed_ui");
+            Check("名字框提交后改名生效",
+                Directory.Exists(uiDir) && !Directory.Exists(renamedDir), "dir=" + Directory.Exists(uiDir));
+            Check("名字框改名后左边列表同步",
+                deityItems.Contains("_renamed_ui") && !deityItems.Contains("_renamed_src"), "");
+
+            // 已有同名受供者时必须拒绝，不能覆盖别人
+            string otherImg = Path.Combine(appDir, "_rename_other.png");
+            using (var bmp = new System.Drawing.Bitmap(64, 64))
+                bmp.Save(otherImg, System.Drawing.Imaging.ImageFormat.Png);
+            Call(form, "ImportDeitiesFromPaths", new object[] { new string[] { otherImg } });
+            string dupErr = (string)Call(form, "ApplyDeityRename", new object[] { "_rename_other", "_renamed_ui" });
+            Check("重名时不覆盖已有受供者",
+                dupErr != null && Directory.Exists(Path.Combine(deitiesRoot, "_rename_other")) && Directory.Exists(uiDir),
+                "err=" + (dupErr ?? "null"));
+
+            // 名字里的非法字符会被清成下划线，不会把目录结构带歪
+            // （导入 _rename_other 时列表已切到它，这里显式切回 _renamed_ui 再改）
+            int uiIndex = deityItems.IndexOf("_renamed_ui");
+            deityList.GetType().GetProperty("SelectedIndex").SetValue(deityList, uiIndex, null);
+            inputProp.SetValue(nameBox, "改名/测试*?", null);
+            Call(form, "TxtDeityName_InputCommitted", new object[] { null, EventArgs.Empty });
+            Check("改名时非法字符被清理",
+                Directory.Exists(Path.Combine(deitiesRoot, "改名_测试__")),
+                "dir=" + Directory.Exists(Path.Combine(deitiesRoot, "改名_测试__")));
+
+            // 右键受供者列表：重命名
+            object deityMenuStrip = Get(form, "_menuDeities");
+            var deityMenu = deityMenuStrip as System.Windows.Forms.ContextMenuStrip;
+            Check("受供者列表有右键重命名菜单",
+                deityMenu != null && deityMenu.Items.Count == 1
+                && deityMenu.Items[0].Text.IndexOf("重命名", StringComparison.Ordinal) >= 0,
+                deityMenu == null ? "null" : deityMenu.Items[0].Text);
+            Check("右键菜单挂在受供者列表上",
+                deityMenu != null && object.ReferenceEquals(
+                    deityList.GetType().GetProperty("ContextMenuStrip").GetValue(deityList, null), deityMenu), "");
+
+            // Windows 保留设备名（CON/NUL/COM1…）不能做目录名，清理时应自动加后缀
+            MethodInfo cleanNameMethod = typeof(Form1).GetMethod("CleanDeityName", BindingFlags.NonPublic | BindingFlags.Static);
+            string reservedName = (string)cleanNameMethod.Invoke(null, new object[] { "CON" });
+            Check("Windows 保留设备名会被清理", reservedName == "CON_", "name=" + (reservedName ?? "null"));
+
+            // 改名后列表要按名字重排，不能停在原来的位置上
+            var listOrder = new List<string>();
+            foreach (object item in deityItems) listOrder.Add(item == null ? "" : item.ToString());
+            var listSorted = new List<string>(listOrder);
+            listSorted.Sort(StringComparer.CurrentCulture);
+            Check("改名后受供者列表按名字重排",
+                string.Join("|", listOrder) == string.Join("|", listSorted), string.Join(",", listOrder));
+
+            // 形象图被别的程序独占打开时：改名必须失败，但列表不能与磁盘对不上
+            string lockImg = Path.Combine(appDir, "_lock_src.png");
+            using (var bmp = new System.Drawing.Bitmap(64, 64))
+                bmp.Save(lockImg, System.Drawing.Imaging.ImageFormat.Png);
+            Call(form, "ImportDeitiesFromPaths", new object[] { new string[] { lockImg } });
+            string lockedPng = Path.Combine(deitiesRoot, "_lock_src", "_lock_src.png");
+            string lockedErr;
+            using (var fs = new FileStream(lockedPng, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                lockedErr = (string)Call(form, "ApplyDeityRename", new object[] { "_lock_src", "_lock_dst" });
+            }
+            Check("图片被占用时改名返回错误而不是假成功",
+                lockedErr != null && Directory.Exists(Path.Combine(deitiesRoot, "_rename_other")),
+                "err=" + (lockedErr ?? "null"));
+            Check("改名失败后列表仍与磁盘一致",
+                deityItems.Contains("_lock_src") && !Directory.Exists(Path.Combine(deitiesRoot, "_lock_dst")), "");
+        }
+
+        Console.WriteLine();
+        Console.WriteLine("--- 贡品区拖入生成贡品 ---");
+        {
+            var slots = (System.Windows.Forms.PictureBox[])Get(form, "_pbOfferingSlots");
+            var combos = (System.Windows.Forms.ComboBox[])Get(form, "_cmbOfferingSlots");
+            object list = Get(form, "_lstOfferings");
+            Check("三个贡品位接受拖放",
+                slots[0].AllowDrop && slots[1].AllowDrop && slots[2].AllowDrop,
+                "slots=" + slots[0].AllowDrop + slots[1].AllowDrop + slots[2].AllowDrop);
+            Check("贡品位下拉框接受拖放",
+                combos[0].AllowDrop && combos[1].AllowDrop && combos[2].AllowDrop, "");
+            Check("贡品库列表接受拖放",
+                (bool)list.GetType().GetProperty("AllowDrop").GetValue(list, null), "");
+
+            string offeringsDir = Path.Combine(appDir, "Assets", "Offerings");
+            object slot0Before = combos[0].SelectedItem;
+
+            // 图片：原样复制，生成贡品并放进第 2 台
+            string offImg = Path.Combine(appDir, "_offering_drop.png");
+            using (var bmp = new System.Drawing.Bitmap(80, 40))
+            using (var g = System.Drawing.Graphics.FromImage(bmp))
+            {
+                g.Clear(System.Drawing.Color.SeaGreen);
+                bmp.Save(offImg, System.Drawing.Imaging.ImageFormat.Png);
+            }
+            int madeImg = (int)Call(form, "ImportOfferingsFromPaths",
+                new object[] { new string[] { offImg }, 1 });
+            Check("拖入图片生成贡品",
+                madeImg == 1 && File.Exists(Path.Combine(offeringsDir, "_offering_drop.png")),
+                "made=" + madeImg);
+            Check("贡品名取文件名去扩展名",
+                (combos[1].SelectedItem as string) == "_offering_drop",
+                "" + (combos[1].SelectedItem as string));
+            Check("拖到第 2 台只改第 2 台",
+                object.Equals(combos[0].SelectedItem, slot0Before),
+                "" + (combos[0].SelectedItem as string));
+            Check("槽位图已载入贡品", slots[1].Image != null, "");
+
+            // 同名再拖一次：不覆盖、不生成 (2)
+            int again = (int)Call(form, "ImportOfferingsFromPaths",
+                new object[] { new string[] { offImg }, 2 });
+            Check("同名贡品不重复创建",
+                again == 0 && !File.Exists(Path.Combine(offeringsDir, "_offering_drop (2).png")),
+                "again=" + again);
+
+            // exe：不是图片，走图标提取
+            string notepad = Path.Combine(Environment.SystemDirectory, "notepad.exe");
+            int madeExe = (int)Call(form, "ImportOfferingsFromPaths",
+                new object[] { new string[] { notepad }, -1 });
+            string exePng = Path.Combine(offeringsDir, "notepad.png");
+            bool exeOk = false;
+            if (File.Exists(exePng))
+            {
+                using (var im = System.Drawing.Image.FromFile(exePng))
+                    exeOk = im.Width >= 32 && im.Height >= 32;
+            }
+            Check("拖入 exe 生成图标贡品", madeExe == 1 && exeOk,
+                "made=" + madeExe + " png=" + File.Exists(exePng));
+
+            // 拖到列表：只生成并选中
+            string off2 = Path.Combine(appDir, "_offering_list.png");
+            using (var bmp = new System.Drawing.Bitmap(30, 30))
+                bmp.Save(off2, System.Drawing.Imaging.ImageFormat.Png);
+            int madeList = (int)Call(form, "ImportOfferingsFromPaths",
+                new object[] { new string[] { off2 }, -1 });
+            object selected = list.GetType().GetProperty("SelectedItem").GetValue(list, null);
+            Check("拖入列表生成并选中",
+                madeList == 1 && (selected as string) == "_offering_list", "sel=" + selected);
+        }
+
+        Console.WriteLine();
+        Console.WriteLine("--- 贡品位按受供者记忆 ---");
+        {
+            var lst = Get(form, "_lstDeities");
+            var combosM = (System.Windows.Forms.ComboBox[])Get(form, "_cmbOfferingSlots");
+            var selProp = lst.GetType().GetProperty("SelectedIndex");
+            var idxM = lst.GetType().GetMethod("IndexOf");
+            string deitiesRoot = Path.Combine(appDir, "Assets", "Deities");
+
+            // 从贡品库里挑三个不同的名字
+            var picks = new List<string>();
+            foreach (object o in combosM[0].Items)
+            {
+                string s = o as string;
+                if (s != null && !picks.Contains(s)) picks.Add(s);
+            }
+            Check("记忆测试需要至少三个贡品", picks.Count >= 3, "count=" + picks.Count);
+
+            int iSelf = (int)idxM.Invoke(lst, new object[] { "自己" });
+            int iOther = (int)idxM.Invoke(lst, new object[] { "测试乙" });
+            Check("记忆测试需要两个受供者", iSelf >= 0 && iOther >= 0,
+                "自己=" + iSelf + " 测试乙=" + iOther);
+
+            if (picks.Count >= 3 && iSelf >= 0 && iOther >= 0)
+            {
+                string[] ga = new string[] { picks[0], picks[1], picks[2] };
+                string[] gb = new string[] { picks[2], picks[0], picks[1] };
+
+                selProp.SetValue(lst, iSelf, null);
+                Application.DoEvents();
+                bool okA = SetSlot(combosM, 0, ga[0]) & SetSlot(combosM, 1, ga[1]) & SetSlot(combosM, 2, ga[2]);
+                Application.DoEvents();
+                string fileSelf = Path.Combine(deitiesRoot, "自己", "自己.offerings");
+                string[] savedA = File.Exists(fileSelf) ? File.ReadAllLines(fileSelf) : null;
+                Check("三台贡品位写进受供者文件夹",
+                    okA && savedA != null && savedA.Length == 3
+                        && savedA[0] == ga[0] && savedA[1] == ga[1] && savedA[2] == ga[2],
+                    savedA == null ? "(没有文件)" : string.Join("|", savedA));
+
+                selProp.SetValue(lst, iOther, null);
+                Application.DoEvents();
+                bool okB = SetSlot(combosM, 0, gb[0]) & SetSlot(combosM, 1, gb[1]) & SetSlot(combosM, 2, gb[2]);
+                Application.DoEvents();
+                Check("另一受供者可以各摆各的", okB,
+                    (combosM[0].SelectedItem as string) + "|" + (combosM[1].SelectedItem as string) + "|" + (combosM[2].SelectedItem as string));
+
+                selProp.SetValue(lst, iSelf, null);
+                Application.DoEvents();
+                Check("切回原受供者三台恢复",
+                    (combosM[0].SelectedItem as string) == ga[0]
+                    && (combosM[1].SelectedItem as string) == ga[1]
+                    && (combosM[2].SelectedItem as string) == ga[2],
+                    (combosM[0].SelectedItem as string) + "|" + (combosM[1].SelectedItem as string) + "|" + (combosM[2].SelectedItem as string));
+
+                selProp.SetValue(lst, iOther, null);
+                Application.DoEvents();
+                Check("再切过去仍是它自己那组",
+                    (combosM[0].SelectedItem as string) == gb[0]
+                    && (combosM[1].SelectedItem as string) == gb[1]
+                    && (combosM[2].SelectedItem as string) == gb[2],
+                    (combosM[0].SelectedItem as string) + "|" + (combosM[1].SelectedItem as string) + "|" + (combosM[2].SelectedItem as string));
+
+                // 重新开一个窗体：必须从磁盘读回
+                var formR = (Form1)ctor.Invoke(new object[] { appDir });
+                ((System.Windows.Forms.Control)formR).CreateControl();
+                var lstR = Get(formR, "_lstDeities");
+                var combosR = (System.Windows.Forms.ComboBox[])Get(formR, "_cmbOfferingSlots");
+                var idxR = lstR.GetType().GetMethod("IndexOf");
+                lstR.GetType().GetProperty("SelectedIndex")
+                    .SetValue(lstR, (int)idxR.Invoke(lstR, new object[] { "自己" }), null);
+                Application.DoEvents();
+                Check("重启后受供者的三台还在",
+                    (combosR[0].SelectedItem as string) == ga[0]
+                    && (combosR[1].SelectedItem as string) == ga[1]
+                    && (combosR[2].SelectedItem as string) == ga[2],
+                    (combosR[0].SelectedItem as string) + "|" + (combosR[1].SelectedItem as string) + "|" + (combosR[2].SelectedItem as string));
+                formR.Dispose();
+            }
         }
 
         form.Close();
