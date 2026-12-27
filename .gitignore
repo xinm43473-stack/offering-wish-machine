@@ -10,6 +10,9 @@ Assets/.initpack
 # 每个受供者的心愿是使用者自己写的内容：不进版本库，也不进初始素材包
 Assets/Deities/**/*.wish
 
+# 自动抠图前的原图备份：只属于本机的运行期数据，不进版本库也不进素材包
+Assets/cutout_backups/
+
 # 打包好的发行压缩包
 *.zip
 

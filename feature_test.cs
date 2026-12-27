@@ -622,17 +622,20 @@ static class FeatureTest
             Check("同名时保留原默认飘字",
                 File.ReadAllText(Path.Combine(imgDir, "1.txt")) == "这次一定过", "");
 
-            // 右键头像的菜单：编辑飘字 + 打开文件夹，且当前有选中受供者时可用
+            // 右键头像的菜单：编辑飘字 + 打开文件夹 + 自动抠图，且当前有选中受供者时可用
             var deityMenu = (System.Windows.Forms.ContextMenuStrip)Call(form, "BuildDeityMenu");
-            Check("右键头像有两项菜单", deityMenu.Items.Count == 2, "count=" + deityMenu.Items.Count);
-            bool textOk = deityMenu.Items.Count == 2
+            Check("右键头像有三项菜单", deityMenu.Items.Count == 3, "count=" + deityMenu.Items.Count);
+            bool textOk = deityMenu.Items.Count == 3
                 && deityMenu.Items[0].Text.IndexOf("飘字", StringComparison.Ordinal) >= 0;
-            Check("第一项是编辑飘字", textOk, deityMenu.Items.Count == 2 ? deityMenu.Items[0].Text : "");
-            bool folderOk = deityMenu.Items.Count == 2
+            Check("第一项是编辑飘字", textOk, deityMenu.Items.Count == 3 ? deityMenu.Items[0].Text : "");
+            bool folderOk = deityMenu.Items.Count == 3
                 && deityMenu.Items[1].Text.IndexOf("文件夹", StringComparison.Ordinal) >= 0;
-            Check("第二项是打开文件夹", folderOk, deityMenu.Items.Count == 2 ? deityMenu.Items[1].Text : "");
+            Check("第二项是打开文件夹", folderOk, deityMenu.Items.Count == 3 ? deityMenu.Items[1].Text : "");
+            bool cutoutOk = deityMenu.Items.Count == 3
+                && deityMenu.Items[2].Text.IndexOf("抠图", StringComparison.Ordinal) >= 0;
+            Check("第三项是自动抠图", cutoutOk, deityMenu.Items.Count == 3 ? deityMenu.Items[2].Text : "");
             Check("有选中受供者时菜单可用",
-                deityMenu.Items.Count == 2 && deityMenu.Items[0].Enabled && deityMenu.Items[1].Enabled, "");
+                deityMenu.Items.Count == 3 && deityMenu.Items[0].Enabled && deityMenu.Items[1].Enabled && deityMenu.Items[2].Enabled, "");
 
             // 空白名快捷方式：名字整串是不可见字符（UWP/封装工具生成的 .lnk 很常见），
             // Trim 后为空，WScript 的 TargetPath 也是空，要靠 shell 的

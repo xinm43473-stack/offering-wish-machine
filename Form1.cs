@@ -20,9 +20,9 @@ using System.Windows.Forms;
 [assembly: AssemblyProduct("上贡许愿机 / Offering Wish Machine")]
 [assembly: AssemblyCompany("没有无")]
 [assembly: AssemblyCopyright("Copyright © 2026 xinm")]
-[assembly: AssemblyVersion("1.0.0.1")]
-[assembly: AssemblyFileVersion("1.0.0.1")]
-[assembly: AssemblyInformationalVersion("1.0.1")]
+[assembly: AssemblyVersion("1.3.0.0")]
+[assembly: AssemblyFileVersion("1.3.0.0")]
+[assembly: AssemblyInformationalVersion("1.3.0")]
 
 namespace CyberWishMachine
 {
@@ -33,7 +33,43 @@ namespace CyberWishMachine
         {
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            Application.Run(new Form1());
+            Form1 form;
+            try
+            {
+                form = new Form1();
+            }
+            catch (Exception ex)
+            {
+                // 程序放在只读目录（如 Program Files）时，Assets 可能无法创建。
+                // 以前这里直接抛未处理异常；现在给出能看懂的提示，不让用户只看到崩溃。
+                try
+                {
+                    MessageBox.Show(
+                        "上贡许愿机启动失败：无法在程序所在文件夹创建或写入 Assets 资源。\n\n" +
+                        "请把程序（或整个文件夹）移到有写入权限的位置（例如桌面），或检查磁盘空间后重试。\n\n" +
+                        "Failed to start: could not create or write the Assets folder next to the program.\n" +
+                        "Move the program (or its folder) to a writable location such as the Desktop, or free some disk space, and try again.\n\n" +
+                        ex.Message,
+                        "上贡许愿机 - 启动失败 / Failed to start",
+                        MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
+                catch { }
+                return;
+            }
+            try
+            {
+                Application.Run(form);
+            }
+            catch (Exception ex)
+            {
+                try { form.Dispose(); } catch { }
+                try
+                {
+                    MessageBox.Show("程序遇到未处理的错误：\n" + ex.Message, "上贡许愿机 - 错误 / Error",
+                        MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
+                catch { }
+            }
         }
     }
 
@@ -103,6 +139,17 @@ namespace CyberWishMachine
         private List<MeritOverlayForm> _activeOverlays;
 
         private Timer _animTimer;
+
+        // ===== GIF 动图播放 =====
+        // 一个共享定时器按各槽位自己的帧延时推进；槽位全是静态图时定时器不跑。
+        private Timer _gifTimer;
+        private int _gifLastTick;
+        private GifAnimation _deityGif;
+        private int _deityGifElapsed;
+        private readonly GifAnimation[] _offeringGifs = new GifAnimation[3];
+        private readonly int[] _offeringGifElapsed = new int[3];
+        private GifAnimation _backgroundGif;
+        private int _backgroundGifElapsed;
 
         private static readonly Color TXT_COLOR = Color.Black;
 
@@ -251,12 +298,21 @@ namespace CyberWishMachine
                 // 停掉飘字动画定时器
                 if (_animTimer != null) { _animTimer.Stop(); _animTimer.Dispose(); _animTimer = null; }
                 WriteLog(T("会话结束，本次共上贡 ", "Session ended, offered ") + _incenseCount + T(" 次", " times"));
-                if (_pbDeity.Image != null) _pbDeity.Image.Dispose();
+                // 先停掉 GIF 定时器并释放动画对象（它们持有的当前帧 Image 会一并释放、控件置空），
+                // 再释放剩下的静态图。
+                ReleaseGifAnimations();
+                if (_pbDeity.Image != null) { _pbDeity.Image.Dispose(); _pbDeity.Image = null; }
                 for (int i = 0; i < 3; i++)
                     if (_pbOfferingSlots[i].Image != null)
+                    {
                         _pbOfferingSlots[i].Image.Dispose();
+                        _pbOfferingSlots[i].Image = null;
+                    }
                 if (this.BackgroundImage != null)
+                {
                     this.BackgroundImage.Dispose();
+                    this.BackgroundImage = null;
+                }
 
                 // 关掉仍在屏幕上的飘字窗口
                 if (_activeOverlays != null)
@@ -272,6 +328,15 @@ namespace CyberWishMachine
                 }
             };
         }
+
+        // 测试或外部直接调 Dispose（不走 Close）时也要停掉 GIF 定时器，
+        // 否则已释放的 Image 还会被定时器继续 SelectActiveFrame。
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) ReleaseGifAnimations();
+            base.Dispose(disposing);
+        }
+
         private void InitializeComponent()
         {
             ClientSize = new Size(700, 480);
@@ -397,6 +462,7 @@ namespace CyberWishMachine
                 _pbOfferingSlots[i].AllowDrop = true;
                 _pbOfferingSlots[i].DragEnter += OfferingArea_DragEnter;
                 _pbOfferingSlots[i].DragDrop += (s, e) => PbOfferingSlot_DragDrop(slot, e);
+                _pbOfferingSlots[i].MouseDown += PbOfferingSlot_MouseDown;
                 _cmbOfferingSlots[i].AllowDrop = true;
                 _cmbOfferingSlots[i].DragEnter += OfferingArea_DragEnter;
                 _cmbOfferingSlots[i].DragDrop += (s, e) => PbOfferingSlot_DragDrop(slot, e);
@@ -726,6 +792,212 @@ namespace CyberWishMachine
         }
 
         // ================================================================
+        //  GIF 动图
+        // ================================================================
+
+        // 只有「多帧 GIF」才走动画；单帧 GIF 与其它图片照旧走 LoadImageUnlocked。
+        private static GifAnimation TryLoadGifAnimation(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return null;
+            if (!string.Equals(Path.GetExtension(path), ".gif", StringComparison.OrdinalIgnoreCase)) return null;
+            return GifAnimation.TryLoad(path);
+        }
+
+        // 换头像图：gif 非空时显示它的当前帧（staticImage 传 null）；两者都为 null 表示清空。
+        private void SetDeityPicture(GifAnimation gif, Image staticImage)
+        {
+            GifAnimation oldGif = _deityGif;
+            Image oldImage = _pbDeity.Image;
+            _deityGif = gif;
+            _deityGifElapsed = 0;
+            Image next = gif != null ? gif.Image : staticImage;
+            _pbDeity.Image = next;
+            if (oldGif != null) oldGif.Dispose();
+            else if (oldImage != null && !ReferenceEquals(oldImage, next)) { try { oldImage.Dispose(); } catch { } }
+            UpdateGifTimer();
+        }
+
+        // 换某个贡品槽位的图：语义同 SetDeityPicture。
+        private void SetOfferingSlotPicture(int slotIndex, GifAnimation gif, Image staticImage)
+        {
+            if (slotIndex < 0 || slotIndex >= 3) return;
+            PictureBox pb = _pbOfferingSlots[slotIndex];
+            GifAnimation oldGif = _offeringGifs[slotIndex];
+            Image oldImage = pb.Image;
+            _offeringGifs[slotIndex] = gif;
+            _offeringGifElapsed[slotIndex] = 0;
+            Image next = gif != null ? gif.Image : staticImage;
+            pb.Image = next;
+            if (oldGif != null) oldGif.Dispose();
+            else if (oldImage != null && !ReferenceEquals(oldImage, next)) { try { oldImage.Dispose(); } catch { } }
+            UpdateGifTimer();
+        }
+
+        // 换背景图：gif 非空时显示它的当前帧（staticImage 传 null）；两者都为 null 表示清空。
+        private void SetBackgroundPicture(GifAnimation gif, Image staticImage)
+        {
+            GifAnimation oldGif = _backgroundGif;
+            Image oldImage = this.BackgroundImage;
+            _backgroundGif = gif;
+            _backgroundGifElapsed = 0;
+            Image next = gif != null ? gif.Image : staticImage;
+            this.BackgroundImage = next;
+            if (oldGif != null) oldGif.Dispose();
+            else if (oldImage != null && !ReferenceEquals(oldImage, next)) { try { oldImage.Dispose(); } catch { } }
+            InvalidateBackgroundFrame();
+            UpdateGifTimer();
+        }
+
+        // 停掉 GIF 定时器并释放所有动画对象；被动画占用的控件 Image 同时置空，
+        // 调用方之后只需释放剩下的静态图。
+        private void ReleaseGifAnimations()
+        {
+            if (_gifTimer != null) { _gifTimer.Stop(); _gifTimer.Dispose(); _gifTimer = null; }
+            if (_deityGif != null)
+            {
+                if (_pbDeity != null && ReferenceEquals(_pbDeity.Image, _deityGif.Image)) _pbDeity.Image = null;
+                _deityGif.Dispose();
+                _deityGif = null;
+            }
+            for (int i = 0; i < 3; i++)
+            {
+                if (_offeringGifs[i] == null) continue;
+                if (_pbOfferingSlots != null && _pbOfferingSlots[i] != null
+                    && ReferenceEquals(_pbOfferingSlots[i].Image, _offeringGifs[i].Image))
+                    _pbOfferingSlots[i].Image = null;
+                _offeringGifs[i].Dispose();
+                _offeringGifs[i] = null;
+                _offeringGifElapsed[i] = 0;
+            }
+            if (_backgroundGif != null)
+            {
+                if (ReferenceEquals(this.BackgroundImage, _backgroundGif.Image)) this.BackgroundImage = null;
+                _backgroundGif.Dispose();
+                _backgroundGif = null;
+            }
+            _deityGifElapsed = 0;
+            _backgroundGifElapsed = 0;
+        }
+
+        private bool HasActiveGif()
+        {
+            if (_deityGif != null || _backgroundGif != null) return true;
+            for (int i = 0; i < 3; i++) if (_offeringGifs[i] != null) return true;
+            return false;
+        }
+
+        // 有动图在播就确保共享定时器转起来；一个都没有就停掉，静态图不占 CPU。
+        private void UpdateGifTimer()
+        {
+            if (HasActiveGif())
+            {
+                if (_gifTimer == null)
+                {
+                    _gifTimer = new Timer();
+                    _gifTimer.Interval = 15;
+                    _gifTimer.Tick += GifTimer_Tick;
+                }
+                if (!_gifTimer.Enabled)
+                {
+                    _gifLastTick = Environment.TickCount;
+                    _gifTimer.Start();
+                }
+            }
+            else if (_gifTimer != null)
+            {
+                _gifTimer.Stop();
+                _gifTimer.Dispose();
+                _gifTimer = null;
+            }
+        }
+
+        private void GifTimer_Tick(object sender, EventArgs e)
+        {
+            int now = Environment.TickCount;
+            int dt = unchecked(now - _gifLastTick);
+            _gifLastTick = now;
+            if (dt < 0 || dt > 1000) dt = 0;   // 挂起/睡眠恢复后不追帧，重新计时
+            AdvanceGifAnimations(dt);
+        }
+
+        // 按经过的毫秒推进每个动图槽位；一次调用每个槽位最多换一帧，
+        // 剩余时间留到下一次，卡顿后不会一下子跳好几帧。返回 true 表示至少有一帧变化。
+        // 定时器与验证脚本共用这个入口：脚本可以直接喂时间，不依赖真实等待。
+        internal bool AdvanceGifAnimations(int elapsedMs)
+        {
+            if (elapsedMs < 0) elapsedMs = 0;
+            bool changed = false;
+
+            if (_deityGif != null)
+            {
+                if (_pbDeity == null || !ReferenceEquals(_pbDeity.Image, _deityGif.Image))
+                {
+                    _deityGif.Dispose(); _deityGif = null;   // 控件上的图被换成别的了：停掉旧动画
+                }
+                else if (StepGif(_deityGif, ref _deityGifElapsed, elapsedMs))
+                {
+                    _pbDeity.Invalidate();
+                    changed = true;
+                }
+            }
+
+            for (int i = 0; i < 3; i++)
+            {
+                GifAnimation gif = _offeringGifs[i];
+                if (gif == null) continue;
+                PictureBox pb = _pbOfferingSlots != null ? _pbOfferingSlots[i] : null;
+                if (pb == null || !ReferenceEquals(pb.Image, gif.Image))
+                {
+                    gif.Dispose(); _offeringGifs[i] = null; _offeringGifElapsed[i] = 0;
+                }
+                else if (StepGif(gif, ref _offeringGifElapsed[i], elapsedMs))
+                {
+                    pb.Invalidate();
+                    changed = true;
+                }
+            }
+
+            if (_backgroundGif != null)
+            {
+                if (!ReferenceEquals(this.BackgroundImage, _backgroundGif.Image))
+                {
+                    _backgroundGif.Dispose(); _backgroundGif = null;
+                }
+                else if (StepGif(_backgroundGif, ref _backgroundGifElapsed, elapsedMs))
+                {
+                    InvalidateBackgroundFrame();
+                    changed = true;
+                }
+            }
+
+            if (!HasActiveGif() && _gifTimer != null) _gifTimer.Stop();
+            return changed;
+        }
+
+        private static bool StepGif(GifAnimation gif, ref int elapsedMs, int deltaMs)
+        {
+            // 用 long 累加并钳制：内部入口若一次传入极大的 elapsedMs，int 溢出成负数会让动画永久卡住。
+            long total = (long)elapsedMs + Math.Max(0, deltaMs);
+            if (total > int.MaxValue - 60000) total = int.MaxValue - 60000;
+            elapsedMs = (int)total;
+            int delay = gif.CurrentDelayMs;
+            if (elapsedMs < delay) return false;
+            elapsedMs -= delay;
+            if (elapsedMs >= delay) elapsedMs = 0;   // 长时间卡顿后不连跳，下一帧重新计满
+            return gif.Advance();
+        }
+
+        // 背景动图换帧：列表控件按「Image 引用」缓存裁剪出来的背景，引用没变但内容变了，
+        // 必须显式清缓存；透明子控件是向父窗体借背景画的，所以连子控件一起重绘。
+        private void InvalidateBackgroundFrame()
+        {
+            if (IsDisposed) return;
+            if (_lstDeities != null) _lstDeities.InvalidateBackgroundCache();
+            if (_lstOfferings != null) _lstOfferings.InvalidateBackgroundCache();
+            if (IsHandleCreated) Invalidate(true);
+        }
+
+        // ================================================================
         //  Embedded initial assets - exe 内嵌的初始素材
         // ================================================================
 
@@ -759,6 +1031,7 @@ namespace CyberWishMachine
                 }
 
                 Directory.CreateDirectory(_resourcesFolder);
+                bool allOk = true;
                 foreach (string res in packed)
                 {
                     string rel = res.Substring(InitPackResourcePrefix.Length);
@@ -768,7 +1041,7 @@ namespace CyberWishMachine
                         Directory.CreateDirectory(Path.GetDirectoryName(dest));
                         using (Stream src = asm.GetManifestResourceStream(res))
                         {
-                            if (src == null) continue;
+                            if (src == null) { allOk = false; continue; }
                             // 先落临时文件再替换，避免中途失败留下半张图
                             string tmp = dest + ".tmp";
                             using (var dst = new FileStream(tmp, FileMode.Create, FileAccess.Write))
@@ -778,11 +1051,15 @@ namespace CyberWishMachine
                             else File.Move(tmp, dest);
                         }
                     }
-                    catch { }   // 单个素材写失败不影响启动
+                    catch { allOk = false; }   // 单个素材写失败不影响启动
                 }
 
-                try { File.WriteAllText(stampPath, stamp, new UTF8Encoding(false)); }
-                catch { }
+                // 只有全部素材都铺成功才写 .initpack 标记；否则下次启动还要补齐缺失的素材。
+                if (allOk)
+                {
+                    try { File.WriteAllText(stampPath, stamp, new UTF8Encoding(false)); }
+                    catch { }
+                }
             }
             catch
             {
@@ -825,7 +1102,9 @@ namespace CyberWishMachine
                     string chosen = ResolveBackgroundPath();
                     if (chosen != null)
                     {
-                        SetBackgroundImage(LoadImageUnlocked(chosen));
+                        GifAnimation gif = TryLoadGifAnimation(chosen);
+                        if (gif != null) SetBackgroundPicture(gif, null);
+                        else SetBackgroundImage(LoadImageUnlocked(chosen));
                         this.BackgroundImageLayout = ImageLayout.Stretch;
                         return;
                     }
@@ -876,15 +1155,10 @@ namespace CyberWishMachine
             return files[0];
         }
 
-        // 换背景时释放旧图，避免 GDI 句柄越积越多
+        // 换背景（静态图）时释放旧图，避免 GDI 句柄越积越多；GIF 动图走 SetBackgroundPicture
         private void SetBackgroundImage(Image image)
         {
-            Image old = this.BackgroundImage;
-            this.BackgroundImage = image;
-            if (old != null && !ReferenceEquals(old, image))
-            {
-                try { old.Dispose(); } catch { }
-            }
+            SetBackgroundPicture(null, image);
         }
 
         // ================================================================
@@ -1868,13 +2142,14 @@ namespace CyberWishMachine
         private static string ResolveShortcutTarget(string path)
         {
             if (!string.Equals(Path.GetExtension(path), ".lnk", StringComparison.OrdinalIgnoreCase)) return null;
+            object shell = null, shortcut = null;
             try
             {
                 Type shellType = Type.GetTypeFromProgID("WScript.Shell");
                 if (shellType == null) return null;
 
-                object shell = Activator.CreateInstance(shellType);
-                object shortcut = shellType.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod,
+                shell = Activator.CreateInstance(shellType);
+                shortcut = shellType.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod,
                     null, shell, new object[] { path });
                 string target = shortcut.GetType().InvokeMember("TargetPath", BindingFlags.GetProperty,
                     null, shortcut, null) as string;
@@ -1884,6 +2159,11 @@ namespace CyberWishMachine
             catch
             {
                 return null;   // 解析不了就退回快捷方式自身的图标
+            }
+            finally
+            {
+                ReleaseCom(shortcut);
+                ReleaseCom(shell);
             }
         }
 
@@ -1901,6 +2181,12 @@ namespace CyberWishMachine
             open.Enabled = !string.IsNullOrEmpty(name);
             open.Click += (s, e) => OpenDeityTextFolder();
             menu.Items.Add(open);
+
+            var cutout = new ToolStripMenuItem(T("自动抠图（去白/黑底）", "Auto cutout (remove white/black background)"));
+            cutout.Enabled = !string.IsNullOrEmpty(name) && FindDeityImage(name) != null;
+            string cutoutName = name;
+            cutout.Click += (s, e) => RunDeityAutoCutout(cutoutName);
+            menu.Items.Add(cutout);
             return menu;
         }
 
@@ -1972,6 +2258,9 @@ namespace CyberWishMachine
             // ReloadFiles 重建列表时会连续触发 SelectedIndexChanged，
             // 那期间必须禁止「把编辑框内容写回上一个文件」的自动保存逻辑。
             private bool _suppressCommit;
+            // 保存失败后要把列表选中项拨回旧文件；这次赋值引起的 LoadSelected 必须跳过，
+            // 否则会用磁盘上的旧内容覆盖编辑框里尚未保存的修改。
+            private bool _revertingSelection;
 
             internal DeityTextEditorForm(string dir, string name)
             {
@@ -2117,6 +2406,7 @@ namespace CyberWishMachine
 
             private void LoadSelected()
             {
+                if (_revertingSelection) return;   // 仅用于保存失败后的选中项回退，不能重读磁盘覆盖编辑框
                 // 切换前先把当前文件改到一半的内容写回去（ReloadFiles 期间已被抑制）
                 if (!CommitPending())
                 {
@@ -2125,8 +2415,9 @@ namespace CyberWishMachine
                     if (back >= 0 && back != _list.SelectedIndex)
                     {
                         _suppressCommit = true;
+                        _revertingSelection = true;
                         try { _list.SelectedIndex = back; }
-                        finally { _suppressCommit = false; }
+                        finally { _revertingSelection = false; _suppressCommit = false; }
                     }
                     return;
                 }
@@ -3132,7 +3423,7 @@ namespace CyberWishMachine
             {
                 if (_lstDeities.SelectedItem == null)
                 {
-                    if (_pbDeity.Image != null) { _pbDeity.Image.Dispose(); _pbDeity.Image = null; }
+                    SetDeityPicture(null, null);
                     _txtDeityName.InputText = "";
                     _txtDeityName.ForeColor = PH_COLOR;
                     _txtDeityTitle.InputText = "";
@@ -3153,13 +3444,14 @@ namespace CyberWishMachine
                 // 头像依赖图片文件，名字/头衔/心愿只依赖名字，两部分必须分开处理。
                 // 图片被外部删掉或损坏时头像空着即可，但名字框一定要跟着列表变，
                 // 否则会出现「列表选中了乙、名字框还停在甲」的错位（而 CurrentDeityName() 已经返回乙）。
+                GifAnimation gif = null;
                 Image img = null;
                 if (_currentDeityFile != null)
                 {
-                    try { img = LoadImageUnlocked(_currentDeityFile); } catch { }
+                    gif = TryLoadGifAnimation(_currentDeityFile);
+                    if (gif == null) { try { img = LoadImageUnlocked(_currentDeityFile); } catch { } }
                 }
-                if (_pbDeity.Image != null) _pbDeity.Image.Dispose();
-                _pbDeity.Image = img;
+                SetDeityPicture(gif, img);
 
                 _txtDeityName.InputText = name;
                 _txtDeityName.ForeColor = TXT_COLOR;
@@ -3197,21 +3489,25 @@ namespace CyberWishMachine
 
         private void OfferingCombo_SelectedIndexChanged(int slotIndex)
         {
-            var pb = _pbOfferingSlots[slotIndex];
             string name = _cmbOfferingSlots[slotIndex].SelectedItem as string;
             if (name == null)
             {
-                if (pb.Image != null) { pb.Image.Dispose(); pb.Image = null; }
+                SetOfferingSlotPicture(slotIndex, null, null);
             }
             else
             {
                 string file = FindImageFile(_offeringsFolder, name);
                 if (file != null)
                 {
+                    GifAnimation gif = TryLoadGifAnimation(file);
                     Image img = null;
-                    try { img = LoadImageUnlocked(file); } catch { }
-                    if (pb.Image != null) pb.Image.Dispose();
-                    pb.Image = img;
+                    if (gif == null) { try { img = LoadImageUnlocked(file); } catch { } }
+                    SetOfferingSlotPicture(slotIndex, gif, img);
+                }
+                else
+                {
+                    // 图片被外部删除但下拉框仍留着名字：清掉上一个贡品的图和 GIF，不能继续显示旧图。
+                    SetOfferingSlotPicture(slotIndex, null, null);
                 }
             }
             if (!_restoringOfferingSlots) SaveCurrentOfferingSlots();
@@ -3694,6 +3990,33 @@ namespace CyberWishMachine
             }
 
             _currentOfferingFile = null;
+
+            // 其他受供者的 .offerings 里也可能记着旧名字；不改的话，下次切过去会找不到该项，
+            // 回退成默认贡品并把旧关联覆盖掉。这里同步所有受供者目录（包括当前受供者）。
+            try
+            {
+                foreach (string dir in Directory.GetDirectories(_deitiesFolder))
+                {
+                    string deity = Path.GetFileName(dir);
+                    try
+                    {
+                        string[] savedSlots = GetOfferingSlots(deity);
+                        if (savedSlots == null) continue;
+                        bool changed = false;
+                        for (int i = 0; i < 3; i++)
+                        {
+                            if (string.Equals(savedSlots[i], oldName, StringComparison.Ordinal))
+                            {
+                                savedSlots[i] = newName;
+                                changed = true;
+                            }
+                        }
+                        if (changed) SetOfferingSlots(deity, savedSlots);
+                    }
+                    catch { }   // 单个受供者记录写失败不影响改名和其他受供者
+                }
+            }
+            catch { }
 
             // 先抑制事件再重建下拉框，避免加载已删除的旧文件
             _suppressListEvents = true;
@@ -4930,6 +5253,15 @@ namespace CyberWishMachine
             SelectedIndex = index;
         }
 
+        // 背景动图换帧时由窗体调用：同一张 Image 引用里画面已经变了，
+        // 裁剪缓存必须作废并重绘（否则列表那块背景会一直停在旧帧）。
+        internal void InvalidateBackgroundCache()
+        {
+            if (_bgCache != null) { _bgCache.Dispose(); _bgCache = null; }
+            _bgCacheSrc = null;
+            if (IsHandleCreated && !IsDisposed) Invalidate();
+        }
+
         protected override void OnPaintBackground(PaintEventArgs e)
         {
             // 关闭透明时用纯色底，保证文字在花哨背景图上依然可读
@@ -5565,6 +5897,9 @@ namespace CyberWishMachine
                         NotifyInputTextChanged();
                     }
                     CommitEditing();
+                    // 焦点还在输入框里：重新进入编辑态并以回退后的文字作为新起点，
+                    // 否则接下来打字会被 OnKeyPress/OnKeyDown 的 !_isEditing 分支直接忽略。
+                    BeginEditing();
                     e.Handled = true;
                     break;
                 default:
@@ -5654,5 +5989,639 @@ namespace CyberWishMachine
             oldClip.Dispose();
         }
     }
+
+        // ================================================================
+        //  Auto cutout - 右键图片自动抠图（只去成片的白底或黑底）
+        //  纯 GDI+ 像素处理，不引外部依赖；识别不到就报错并保留原图，不产出半成品。
+        // ================================================================
+
+        private void PbOfferingSlot_MouseDown(object sender, MouseEventArgs e)
+        {
+            if (e.Button != MouseButtons.Right || sender == null) return;
+            int slotIndex = -1;
+            for (int i = 0; i < 3; i++)
+                if (ReferenceEquals(_pbOfferingSlots[i], sender)) { slotIndex = i; break; }
+            if (slotIndex < 0) return;
+            BuildOfferingSlotMenu(slotIndex).Show(_pbOfferingSlots[slotIndex], e.Location);
+        }
+
+        // 右键贡品槽位图片：对该槽位当前选中的贡品做自动抠图。
+        internal ContextMenuStrip BuildOfferingSlotMenu(int slotIndex)
+        {
+            var menu = new ContextMenuStrip();
+            string name = null;
+            if (slotIndex >= 0 && slotIndex < 3 && _cmbOfferingSlots[slotIndex] != null)
+                name = _cmbOfferingSlots[slotIndex].SelectedItem as string;
+
+            var cutout = new ToolStripMenuItem(T("自动抠图（去白/黑底）", "Auto cutout (remove white/black background)"));
+            cutout.Enabled = !string.IsNullOrEmpty(name) && FindImageFile(_offeringsFolder, name) != null;
+            string cutoutName = name;
+            cutout.Click += (s, e) => RunOfferingAutoCutout(cutoutName);
+            menu.Items.Add(cutout);
+            return menu;
+        }
+
+        private void RunDeityAutoCutout(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return;
+            ShowCutoutResult(ApplyAutoCutoutToDeity(name));
+        }
+
+        private void RunOfferingAutoCutout(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return;
+            ShowCutoutResult(ApplyAutoCutoutToOffering(name));
+        }
+
+        private void ShowCutoutResult(CutoutApplyResult res)
+        {
+            if (res == null) return;
+            if (res.Success)
+            {
+                string colorWord = res.RemovedWhite ? T("白色", "white") : T("黑色", "black");
+                MessageBox.Show(string.Format(
+                    T("已自动去除{0}背景（{1} 个像素）。\n\n透明图片已保存为：\n{2}\n\n原图已备份到：\n{3}",
+                      "Removed the {0} background automatically ({1} pixels).\n\nTransparent image saved as:\n{2}\n\nOriginal image backed up to:\n{3}"),
+                    colorWord, res.RemovedPixels, res.OutputPath, res.BackupPath),
+                    T("自动抠图", "Auto cutout"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            else if (!string.IsNullOrEmpty(res.Error))
+            {
+                MessageBox.Show(res.Error, T("自动抠图", "Auto cutout"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+        }
+
+        // 对当前选中的受供者头像自动抠图；成功后若仍是同一人，立即刷新头像预览（列表名字不变）。
+        internal CutoutApplyResult ApplyAutoCutoutToDeity(string name)
+        {
+            if (string.IsNullOrEmpty(name))
+                return CutoutFailure(T("请先选择一个受供者。", "Select a deity first."));
+            string file = FindDeityImage(name);
+            if (file == null || !File.Exists(file))
+                return CutoutFailure(T("找不到受供者图片，可能已被移动或删除。", "Deity image not found; it may have been moved or deleted."));
+
+            CutoutApplyResult res = ApplyCutoutToFile(file);
+            if (!res.Success) return res;
+
+            try
+            {
+                if (string.Equals(CurrentDeityName(), name, StringComparison.Ordinal))
+                {
+                    Image img = LoadImageUnlocked(res.OutputPath);
+                    SetDeityPicture(null, img);
+                    _currentDeityFile = res.OutputPath;
+                }
+            }
+            catch (Exception ex)
+            {
+                res.Success = false;
+                res.Error = string.Format(T("透明图片已保存，但刷新头像预览失败：{0}\n\n新文件：{1}", "The transparent image was saved, but refreshing the preview failed: {0}\n\nNew file: {1}"), ex.Message, res.OutputPath);
+                return res;
+            }
+
+            WriteCutoutLog("受供者 " + name, res);
+            return res;
+        }
+
+        // 对指定贡品自动抠图；成功后刷新贡品列表、三个槽位与列表选中项（名字不变，只是文件变成 .png）。
+        internal CutoutApplyResult ApplyAutoCutoutToOffering(string name)
+        {
+            if (string.IsNullOrEmpty(name))
+                return CutoutFailure(T("请先选择一个贡品。", "Select an offering first."));
+            string file = FindImageFile(_offeringsFolder, name);
+            if (file == null || !File.Exists(file))
+                return CutoutFailure(T("找不到贡品图片，可能已被移动或删除。", "Offering image not found; it may have been moved or deleted."));
+
+            CutoutApplyResult res = ApplyCutoutToFile(file);
+            if (!res.Success) return res;
+
+            try
+            {
+                string selectedName = _lstOfferings.SelectedItem as string;
+                int selectedIndex = _lstOfferings.SelectedIndex;
+                _currentOfferingFile = null;
+                bool oldSuppress = _suppressListEvents;
+                _suppressListEvents = true;
+                try
+                {
+                    LoadOfferings();
+                    RefreshOfferingCombos();
+                    // 下拉框重建后逐槽重新载入图片：旧 .jpg 已被换成了同名 .png
+                    for (int i = 0; i < 3; i++) OfferingCombo_SelectedIndexChanged(i);
+                }
+                finally
+                {
+                    _suppressListEvents = oldSuppress;
+                }
+
+                // 先在原索引恢复（同名不同扩展的列表项也能回到用户点的那一项），索引失效时才按名字找。
+                if (selectedIndex >= 0 && selectedIndex < _lstOfferings.Items.Count)
+                {
+                    _lstOfferings.SelectedIndex = selectedIndex;
+                }
+                else if (selectedName != null)
+                {
+                    int sel = _lstOfferings.Items.IndexOf(selectedName);
+                    if (sel >= 0) _lstOfferings.SelectedIndex = sel;
+                }
+                // LoadOfferings 在抑制事件期间重新选中后会记住 _selectedIndex；若目标项恰好已是该项，
+                // 再赋同一个 SelectedIndex 不会触发 SelectedIndexChanged，这里显式同步当前贡品文件。
+                string currentName = _lstOfferings.SelectedItem as string;
+                _currentOfferingFile = currentName == null ? null : FindImageFile(_offeringsFolder, currentName);
+            }
+            catch (Exception ex)
+            {
+                res.Success = false;
+                res.Error = string.Format(T("透明图片已保存，但刷新贡品列表失败：{0}\n\n新文件：{1}\n原图备份：{2}", "The transparent image was saved, but refreshing the offering list failed: {0}\n\nNew file: {1}\nBackup: {2}"), ex.Message, res.OutputPath, res.BackupPath);
+                return res;
+            }
+
+            WriteCutoutLog("贡品 " + name, res);
+            return res;
+        }
+
+        private static CutoutApplyResult CutoutFailure(string message)
+        {
+            var res = new CutoutApplyResult();
+            res.Error = message;
+            return res;
+        }
+
+        private void WriteCutoutLog(string subject, CutoutApplyResult res)
+        {
+            try
+            {
+                WriteLog("自动抠图: " + subject + " -> " + res.OutputPath + " | " + (res.RemovedWhite ? "去白底" : "去黑底") + " | 去除像素 " + res.RemovedPixels + " | 备份 " + res.BackupPath);
+            }
+            catch { }
+        }
+
+        // 把图片文件换成透明 PNG：原图移进 Assets\cutout_backups 备份，再原子换入新文件；任何一步失败都尽量回滚原图。
+        private CutoutApplyResult ApplyCutoutToFile(string originalPath)
+        {
+            var res = new CutoutApplyResult();
+            try
+            {
+                if (string.IsNullOrEmpty(originalPath) || !File.Exists(originalPath))
+                {
+                    res.Error = T("找不到要抠图的图片文件，可能已被移动或删除。", "Image file not found; it may have been moved or deleted.");
+                    return res;
+                }
+
+                // 多帧 GIF 的每帧有独立调色板/局部帧叠加，重建成本高且容易出错，先明确拒绝。
+                // 按内容解码而不是按扩展名判断：多帧 GIF 改名成 .png/.jpg 后同样要拦住，
+                // 否则会被当成静态图只抠首帧，原动画被悄悄换掉。
+                GifAnimation gif = GifAnimation.TryLoad(originalPath);
+                if (gif != null)
+                {
+                    gif.Dispose();
+                    res.Error = T("GIF 动图暂不支持自动抠图，请换成静态图片后再试。", "Animated GIFs are not supported for auto cutout yet. Please use a static image.");
+                    return res;
+                }
+
+                string dir = Path.GetDirectoryName(originalPath);
+                string baseName = Path.GetFileNameWithoutExtension(originalPath);
+                string destPath = Path.Combine(dir, baseName + ".png");
+                bool samePath = string.Equals(originalPath, destPath, StringComparison.OrdinalIgnoreCase);
+                if (!samePath && (File.Exists(destPath) || Directory.Exists(destPath)))
+                {
+                    res.Error = string.Format(T("同目录已有同名文件或文件夹 {0}，为避免覆盖，图片未修改。", "A file or folder named {0} already exists in the same folder; the image was not changed to avoid overwriting it."), Path.GetFileName(destPath));
+                    return res;
+                }
+
+                string tempPath = Path.Combine(dir, "." + baseName + "." + Guid.NewGuid().ToString("N").Substring(0, 8) + ".cutout.tmp");
+                bool white = false;
+                int removed = 0;
+                try
+                {
+                    using (Image src = LoadImageUnlocked(originalPath))
+                    {
+                        Bitmap cutout;
+                        string error = null;
+                        if (!TryAutoCutout(src, out cutout, out white, out removed, out error))
+                        {
+                            res.Error = error;
+                            return res;
+                        }
+                        try { cutout.Save(tempPath, ImageFormat.Png); }
+                        finally { cutout.Dispose(); }
+                    }
+
+                    // 备份集中放在 Assets\cutout_backups，不放进 Deities/Offerings，免得被当成素材。
+                    string backupDir = Path.Combine(_resourcesFolder, "cutout_backups");
+                    Directory.CreateDirectory(backupDir);
+                    string backupName = DateTime.Now.ToString("yyyyMMdd-HHmmss") + "_" + Guid.NewGuid().ToString("N").Substring(0, 6) + "_" + Path.GetFileName(originalPath);
+                    string backupPath = Path.Combine(backupDir, backupName);
+
+                    bool movedOriginal = false;
+                    try
+                    {
+                        File.Move(originalPath, backupPath);
+                        movedOriginal = true;
+                        File.Move(tempPath, destPath);
+                    }
+                    catch (Exception ex)
+                    {
+                        // 只有原图真的移回原路径才算恢复成功；原路径被外部重建或备份不见时不能谎报已恢复。
+                        bool restored = !movedOriginal;
+                        if (movedOriginal)
+                        {
+                            try
+                            {
+                                if (File.Exists(backupPath) && !File.Exists(originalPath))
+                                {
+                                    File.Move(backupPath, originalPath);
+                                    restored = true;
+                                }
+                            }
+                            catch { restored = false; }
+                        }
+                        if (restored)
+                            res.Error = string.Format(T("保存透明图片失败：{0}", "Failed to save the transparent image: {0}"), ex.Message);
+                        else
+                            res.Error = string.Format(T("保存透明图片失败：{0}\n原图备份位置：{1}", "Failed to save the transparent image: {0}\nOriginal image backup location: {1}"), ex.Message, backupPath);
+                        return res;
+                    }
+                    finally
+                    {
+                        try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+                    }
+
+                    res.Success = true;
+                    res.RemovedWhite = white;
+                    res.RemovedPixels = removed;
+                    res.OutputPath = destPath;
+                    res.BackupPath = backupPath;
+                    return res;
+                }
+                finally
+                {
+                    try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+                }
+            }
+            catch (Exception ex)
+            {
+                res.Success = false;
+                res.Error = string.Format(T("自动抠图失败：{0}", "Auto cutout failed: {0}"), ex.Message);
+                return res;
+            }
+        }
+
+        // 纯像素处理：只选白底或黑底其中一种主背景，从四边与背景连通的区域做 4 邻域洪泛；
+        // 再紧贴背景做最多两圈「中性灰过渡像素」羽化。识别不到、整图同色或已经是透明底时返回 false，
+        // 原图与 source 都不动，out cutout 为 null。removedPixels 为洪泛掉的实心背景像素数。
+        internal static bool TryAutoCutout(Image source, out Bitmap cutout, out bool removedWhite, out int removedPixels, out string error)
+        {
+            cutout = null;
+            removedWhite = false;
+            removedPixels = 0;
+            error = null;
+            if (source == null) { error = T("找不到图片。", "Image not found."); return false; }
+
+            int w = source.Width;
+            int h = source.Height;
+            if (w <= 0 || h <= 0 || (long)w * h > 16000000)
+            {
+                error = T("图片尺寸不受支持（最大 1600 万像素）。", "Unsupported image size (16 megapixels max).");
+                return false;
+            }
+
+            Bitmap bmp = null;
+            try
+            {
+                bmp = new Bitmap(w, h, PixelFormat.Format32bppArgb);
+                using (var g = Graphics.FromImage(bmp))
+                {
+                    g.Clear(Color.Transparent);
+                    g.CompositingMode = CompositingMode.SourceCopy;
+                    g.InterpolationMode = InterpolationMode.NearestNeighbor;
+                    g.PixelOffsetMode = PixelOffsetMode.Half;
+                    g.DrawImage(source, new Rectangle(0, 0, w, h));
+                }
+
+                int n = w * h;
+                int[] px = new int[n];
+                Rectangle rect = new Rectangle(0, 0, w, h);
+                BitmapData bd = bmp.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+                try
+                {
+                    for (int y = 0; y < h; y++)
+                        Marshal.Copy(new IntPtr(bd.Scan0.ToInt64() + (long)y * bd.Stride), px, y * w, w);
+                }
+                finally { bmp.UnlockBits(bd); }
+
+                // 统计四条边：有多少近纯白/近纯黑的像素，以及图片是不是本来就带透明底。
+                bool[] border = new bool[n];
+                for (int x = 0; x < w; x++) { border[x] = true; border[(h - 1) * w + x] = true; }
+                for (int y = 0; y < h; y++) { border[y * w] = true; border[y * w + w - 1] = true; }
+                int borderTotal = 0, opaque = 0, transparent = 0, strongW = 0, strongB = 0;
+                for (int i = 0; i < n; i++)
+                {
+                    if (!border[i]) continue;
+                    borderTotal++;
+                    int p = px[i];
+                    int a = (p >> 24) & 255;
+                    if (a < 128) { transparent++; continue; }
+                    opaque++;
+                    int r = (p >> 16) & 255, gg = (p >> 8) & 255, b = p & 255;
+                    int mn = Math.Min(r, Math.Min(gg, b));
+                    int mx = Math.Max(r, Math.Max(gg, b));
+                    int spread = mx - mn;
+                    if (mn >= 235 && spread <= 26) strongW++;
+                    if (mx <= 24 && spread <= 20) strongB++;
+                }
+
+                if (opaque == 0 || transparent * 2 >= borderTotal)
+                {
+                    error = T("这张图片已经是透明背景，不需要抠图。", "This image already has a transparent background; no cutout is needed.");
+                    bmp.Dispose();
+                    return false;
+                }
+
+                bool white;
+                if (strongW >= strongB && strongW * 100 >= opaque * 35) white = true;
+                else if (strongB > strongW && strongB * 100 >= opaque * 35) white = false;
+                else
+                {
+                    error = T("没有识别到成片的白底或黑底，图片未修改。", "No solid white or black background was detected; the image was not changed.");
+                    bmp.Dispose();
+                    return false;
+                }
+
+                // 只从边缘起洪泛与边缘连通的同色背景：画面内部同色的主体/高光/眼睛不会被吃掉。
+                bool[] bg = new bool[n];
+                int[] queue = new int[n];
+                int head = 0, tail = 0;
+                for (int i = 0; i < n; i++)
+                {
+                    if (border[i] && IsCutoutCore(px[i], white)) { bg[i] = true; queue[tail++] = i; }
+                }
+                while (head < tail)
+                {
+                    int idx = queue[head++];
+                    int x = idx % w;
+                    int y = idx / w;
+                    if (x > 0) CutoutEnqueue(idx - 1, px, bg, queue, ref tail, white);
+                    if (x < w - 1) CutoutEnqueue(idx + 1, px, bg, queue, ref tail, white);
+                    if (y > 0) CutoutEnqueue(idx - w, px, bg, queue, ref tail, white);
+                    if (y < h - 1) CutoutEnqueue(idx + w, px, bg, queue, ref tail, white);
+                }
+                if (tail == 0)
+                {
+                    error = T("没有识别到与边缘连通的成片白底或黑底，图片未修改。", "No solid white or black background connected to the edges was detected; the image was not changed.");
+                    bmp.Dispose();
+                    return false;
+                }
+                for (int i = 0; i < n; i++) if (bg[i]) px[i] = px[i] & 0x00FFFFFF;
+
+                // 白/黑底与主体之间的抗锯齿过渡像素：只处理紧挨背景、颜色接近中性的灰阶，按亮度给半透明。
+                bool[] fringe = new bool[n];
+                for (int pass = 0; pass < 2; pass++)
+                {
+                    // 每轮只认上一轮结束时的背景/过渡圈，避免同一轮里刚标上的过渡像素继续向内扩散
+                    bool[] prevFringe = (bool[])fringe.Clone();
+                    bool changed = false;
+                    for (int i = 0; i < n; i++)
+                    {
+                        if (bg[i] || fringe[i]) continue;
+                        int p = px[i];
+                        int a = (p >> 24) & 255;
+                        if (a < 128) continue;
+                        if (!HasCutoutNeighbor(i, w, h, bg, prevFringe)) continue;
+                        int newAlpha;
+                        if (!TryCutoutFeather(p, white, out newAlpha)) continue;
+                        px[i] = (newAlpha << 24) | (p & 0x00FFFFFF);
+                        fringe[i] = true;
+                        changed = true;
+                    }
+                    if (!changed) break;
+                }
+
+                int opaqueLeft = 0;
+                for (int i = 0; i < n; i++) if (((px[i] >> 24) & 255) > 0) opaqueLeft++;
+                if (opaqueLeft == 0)
+                {
+                    error = T("整张图片都是白色或黑色背景，没有找到可保留的主体，图片未修改。", "The whole image is white or black background, so no subject was left to keep; the image was not changed.");
+                    bmp.Dispose();
+                    return false;
+                }
+
+                bd = bmp.LockBits(rect, ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+                try
+                {
+                    for (int y = 0; y < h; y++)
+                        Marshal.Copy(px, y * w, new IntPtr(bd.Scan0.ToInt64() + (long)y * bd.Stride), w);
+                }
+                finally { bmp.UnlockBits(bd); }
+
+                cutout = bmp;
+                removedWhite = white;
+                removedPixels = tail;
+                error = null;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                if (bmp != null) { try { bmp.Dispose(); } catch { } }
+                cutout = null;
+                error = string.Format(T("自动抠图失败：{0}", "Auto cutout failed: {0}"), ex.Message);
+                return false;
+            }
+        }
+
+        // 背景核心色：不透明、接近纯白/纯黑且 RGB 三通道足够接近（容忍 JPEG 压缩噪声）。
+        private static bool IsCutoutCore(int p, bool white)
+        {
+            if (((p >> 24) & 255) < 128) return false;
+            int r = (p >> 16) & 255, g = (p >> 8) & 255, b = p & 255;
+            int mn = Math.Min(r, Math.Min(g, b));
+            int mx = Math.Max(r, Math.Max(g, b));
+            int spread = mx - mn;
+            if (white) return mn >= 235 && spread <= 26;
+            return mx <= 24 && spread <= 20;
+        }
+
+        private static void CutoutEnqueue(int idx, int[] px, bool[] bg, int[] queue, ref int tail, bool white)
+        {
+            if (bg[idx] || !IsCutoutCore(px[idx], white)) return;
+            bg[idx] = true;
+            queue[tail++] = idx;
+        }
+
+        private static bool HasCutoutNeighbor(int idx, int w, int h, bool[] bg, bool[] fringe)
+        {
+            int x = idx % w;
+            int y = idx / w;
+            if (x > 0 && (bg[idx - 1] || fringe[idx - 1])) return true;
+            if (x < w - 1 && (bg[idx + 1] || fringe[idx + 1])) return true;
+            if (y > 0 && (bg[idx - w] || fringe[idx - w])) return true;
+            if (y < h - 1 && (bg[idx + w] || fringe[idx + w])) return true;
+            return false;
+        }
+
+        // 过渡像素：白底取 201..234 的中性浅灰（越接近白越透明），黑底取 25..54 的中性深灰（越接近黑越透明）。
+        // 只动与背景相邻的一两圈，浅色/暗色的彩色主体（通道差大）不会被误伤。
+        private static bool TryCutoutFeather(int p, bool white, out int newAlpha)
+        {
+            newAlpha = 255;
+            int a = (p >> 24) & 255;
+            int r = (p >> 16) & 255, g = (p >> 8) & 255, b = p & 255;
+            int mn = Math.Min(r, Math.Min(g, b));
+            int mx = Math.Max(r, Math.Max(g, b));
+            int spread = mx - mn;
+            double factor;
+            if (white)
+            {
+                if (mn < 190 || spread > 24) return false;
+                factor = (255.0 - mn) / 55.0;
+            }
+            else
+            {
+                if (mx > 65 || mx <= 24 || spread > 24) return false;
+                factor = mx / 55.0;
+            }
+            if (factor < 0) factor = 0;
+            if (factor > 1) factor = 1;
+            int na = (int)Math.Round(a * factor);
+            if (na < 0) na = 0;
+            if (na >= a) return false;
+            newAlpha = na;
+            return true;
+        }
+    }
+
+    // 多帧 GIF 的播放对象：持有带全部帧的 Image、内存流（Image 存活期间流不能关）和每帧延时。
+    // 换帧直接对同一张 Image 调 SelectActiveFrame，所以控件上挂的 Image 引用始终不变；
+    // 谁拿到这张 Image（PictureBox.Image / Form.BackgroundImage）都直接看到当前帧。
+    internal sealed class GifAnimation : IDisposable
+    {
+        private readonly MemoryStream _stream;
+        private readonly Image _image;
+        private readonly int[] _delaysMs;
+        private int _frame;
+        private bool _disposed;
+
+        public Image Image { get { return _image; } }
+        public int FrameCount { get { return _delaysMs.Length; } }
+        public int CurrentFrame { get { return _frame; } }
+        public int CurrentDelayMs { get { return _delaysMs[_frame]; } }
+        public bool IsDisposed { get { return _disposed; } }
+
+        private GifAnimation(MemoryStream stream, Image image, int[] delaysMs)
+        {
+            _stream = stream;
+            _image = image;
+            _delaysMs = delaysMs;
+        }
+
+        // 只有「能解出 2 帧以上」的 GIF 才返回动画对象；单帧 GIF、坏图、读取失败一律返回 null，
+        // 由调用方退回原来的静态加载路径（坏图的异常处理也与以前完全一致）。
+        internal static GifAnimation TryLoad(string path)
+        {
+            Image image = null;
+            MemoryStream stream = null;
+            try
+            {
+                if (string.IsNullOrEmpty(path)) return null;
+                byte[] bytes;
+                // 先整个读进内存再解码：不占文件句柄，运行中文件被改名/删除也不影响已播的动画
+                using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    bytes = new byte[fs.Length];
+                    int read = 0;
+                    while (read < bytes.Length)
+                    {
+                        int n = fs.Read(bytes, read, bytes.Length - read);
+                        if (n <= 0) break;
+                        read += n;
+                    }
+                    if (read <= 0) return null;
+                    if (read != bytes.Length) Array.Resize(ref bytes, read);
+                }
+
+                stream = new MemoryStream(bytes, false);
+                image = Image.FromStream(stream);   // 不能包 using：GDI+ 要求解码 GIF 的流一直开着
+
+                int count = 1;
+                try { count = image.GetFrameCount(FrameDimension.Time); } catch { count = 1; }
+                if (count <= 1)
+                {
+                    image.Dispose();
+                    stream.Dispose();
+                    return null;
+                }
+
+                int[] delays = ReadFrameDelays(image, count);
+                try { image.SelectActiveFrame(FrameDimension.Time, 0); } catch { }
+                return new GifAnimation(stream, image, delays);
+            }
+            catch
+            {
+                if (image != null) { try { image.Dispose(); } catch { } }
+                if (stream != null) { try { stream.Dispose(); } catch { } }
+                return null;
+            }
+        }
+
+        // GDI+ 把每帧延时存在 0x5100 属性里（单位 1/100 秒，每帧 4 字节小端）：
+        // 没写、写 0 或小于 20ms 的按 100ms 兜底（跟浏览器一样避免 0ms 空转）；异常大的钳到 60 秒。
+        private static int[] ReadFrameDelays(Image image, int count)
+        {
+            int[] delays = new int[count];
+            for (int i = 0; i < count; i++) delays[i] = 100;
+            try
+            {
+                PropertyItem item = image.GetPropertyItem(0x5100);
+                byte[] value = item != null ? item.Value : null;
+                if (value == null) return delays;
+                for (int i = 0; i < count; i++)
+                {
+                    int cs = (i * 4 + 4 <= value.Length) ? BitConverter.ToInt32(value, i * 4) : 0;
+                    if (cs < 0) cs = 0;
+                    long ms = (long)cs * 10;
+                    if (ms < 20) ms = 100;
+                    if (ms > 60000) ms = 60000;
+                    delays[i] = (int)ms;
+                }
+            }
+            catch { }
+            return delays;
+        }
+
+        // 切到下一帧，到末尾回到第一帧循环播放；返回 true 表示帧号真的变了。
+        public bool Advance()
+        {
+            if (_disposed || _delaysMs.Length <= 1) return false;
+            int next = (_frame + 1) % _delaysMs.Length;
+            try
+            {
+                _image.SelectActiveFrame(FrameDimension.Time, next);
+            }
+            catch
+            {
+                return false;   // 某一帧损坏：停在当前帧，不让定时器事件把程序带崩
+            }
+            _frame = next;
+            return true;
+        }
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            try { _image.Dispose(); } catch { }
+            try { _stream.Dispose(); } catch { }
+        }
+    }
+
+    // 自动抠图的结果：文件是否替换成功、去的是白底还是黑底、去除的背景像素数、新文件与备份路径、失败原因。
+    internal sealed class CutoutApplyResult
+    {
+        public bool Success;
+        public bool RemovedWhite;
+        public int RemovedPixels;
+        public string OutputPath;
+        public string BackupPath;
+        public string Error;
     }
 }

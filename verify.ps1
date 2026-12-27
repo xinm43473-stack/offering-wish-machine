@@ -61,3 +61,33 @@ if (Test-Path $i18nScript) {
 else {
     Write-Host '（跳过语言验证：未找到 verify_i18n.ps1）'
 }
+
+# 第四段：GIF 动图回归（头像 / 贡品位 / 背景动画、帧延时、坏图回退、缓存刷新、释放）
+$gifScript = Join-Path $root 'verify_gif.ps1'
+if (Test-Path $gifScript) {
+    & powershell -NoProfile -ExecutionPolicy Bypass -File $gifScript
+    if ($LASTEXITCODE -ne 0) { throw "GIF 验证失败（exit $LASTEXITCODE）" }
+}
+else {
+    Write-Host '（跳过 GIF 验证：未找到 verify_gif.ps1）'
+}
+
+# 第五段：自动抠图回归（白/黑底识别、羽化、头像与贡品替换、备份、失败保护）
+$cutoutScript = Join-Path $root 'verify_cutout.ps1'
+if (Test-Path $cutoutScript) {
+    & powershell -NoProfile -ExecutionPolicy Bypass -File $cutoutScript
+    if ($LASTEXITCODE -ne 0) { throw "自动抠图验证失败（exit $LASTEXITCODE）" }
+}
+else {
+    Write-Host '（跳过自动抠图验证：未找到 verify_cutout.ps1）'
+}
+
+# 第六段：代码审查修复回归（Esc 输入、GIF 计时溢出、槽位图丢失、改名迁移、保存失败保留编辑、抠图边界、启动失败提示）
+$reviewScript = Join-Path $root 'verify_review.ps1'
+if (Test-Path $reviewScript) {
+    & powershell -NoProfile -ExecutionPolicy Bypass -File $reviewScript
+    if ($LASTEXITCODE -ne 0) { throw "审查修复验证失败（exit $LASTEXITCODE）" }
+}
+else {
+    Write-Host '（跳过审查修复验证：未找到 verify_review.ps1）'
+}

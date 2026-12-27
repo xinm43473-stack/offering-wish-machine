@@ -91,6 +91,8 @@ if (-not $NoAssets) {
             # 心愿（<名字>.wish）是使用者自己写的内容，不属于素材包，
             # 打进 exe 就等于把某个人的心愿变成所有人的初始素材
             if ($f.Extension -eq '.wish') { continue }
+            # 三台贡品槽位的记忆（<名字>.offerings）是单台机器的运行期状态，也不属于素材包
+            if ($f.Extension -eq '.offerings') { continue }
 
             $rel = $f.FullName.Substring((Join-Path $root 'Assets').Length + 1).Replace('\', '/')
             $logicalName = 'init/' + $rel
